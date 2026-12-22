@@ -1,6 +1,6 @@
 {
   "name": "dsh-go-telegram",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "DSH Go native Telegram multi-account plugin (Web + API + Bot).",
   "type": "module",
   "main": "lib/index.js",
@@ -28,18 +28,6 @@
             "en": "TG Accounts"
           },
           "icon": "telegram",
-          "placement": [
-            "session.tab",
-            "features"
-          ]
-        },
-        {
-          "id": "telegram-accounts",
-          "title": {
-            "zh": "Telegram 账号管理",
-            "en": "TG Accounts"
-          },
-          "icon": "account",
           "placement": [
             "session.tab",
             "features"

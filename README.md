@@ -17,8 +17,9 @@
 
 ## 面板
 
-- **Telegram 网页版**：账号列表、切换、添加网页账号、打开登录页
-- **Telegram 账号管理**：添加网页账号、API / 机器人登录、退出当前账号、停用插件
+只有一个原生面板：
+
+- **Telegram 多账号**：账号列表、切换、添加账号、API / 机器人登录、退出当前账号、停用插件
 
 ## 环境要求
 
@@ -51,13 +52,13 @@ dsh plugin --profile web add /path/to/ksuadb-telegram-web
 
 ### API
 
-面板 → Telegram 账号管理 → API / 机器人登录 → 用户 API 登录 → 输入 `api_id`、`api_hash`、手机号、验证码和两步验证密码。
+面板 → Telegram 多账号 → API / 机器人登录 → 用户 API 登录 → 输入 `api_id`、`api_hash`、手机号、验证码和两步验证密码。
 
 `api_id` / `api_hash` 从 https://my.telegram.org 获取。凭据只保存在本机。
 
 ### 机器人
 
-面板 → Telegram 账号管理 → API / 机器人登录 → 机器人 Token 登录 → 输入 BotFather 提供的 Token。机器人账号通过 Telegram Bot API 操作，支持状态、发送消息、读取更新和群成员管理。
+面板 → Telegram 多账号 → API / 机器人登录 → 机器人 Token 登录 → 输入 BotFather 提供的 Token。机器人账号通过 Telegram Bot API 操作，支持状态、发送消息、读取更新和群成员管理。
 
 ## 数据位置
 
