@@ -1,0 +1,60 @@
+{
+  "name": "dsh-go-telegram",
+  "version": "0.2.0",
+  "private": true,
+  "description": "DSH Go native Telegram multi-account plugin (Web + API).",
+  "type": "module",
+  "main": "lib/index.js",
+  "engines": {
+    "dsh": ">=0.2.1-rc.2 <0.3.0-0 || >=0.3.0-alpha.1 <0.4.0-0"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "dshGo": {
+    "v": 1,
+    "title": {
+      "zh": "Telegram 多账号",
+      "en": "Telegram Accounts"
+    },
+    "icon": "telegram",
+    "contributes": {
+      "panels": [
+        {
+          "id": "telegram-web",
+          "title": {
+            "zh": "Telegram 多账号",
+            "en": "TG Accounts"
+          },
+          "icon": "telegram",
+          "placement": [
+            "session.tab",
+            "features"
+          ]
+        },
+        {
+          "id": "telegram-accounts",
+          "title": {
+            "zh": "Telegram 账号管理",
+            "en": "TG Accounts"
+          },
+          "icon": "account",
+          "placement": [
+            "session.tab",
+            "features"
+          ]
+        }
+      ]
+    }
+  },
+  "dependencies": {
+    "playwright": "^1.66.1"
+  },
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/zllsyyds/dsh-go-telegram.git"
+  }
+}
