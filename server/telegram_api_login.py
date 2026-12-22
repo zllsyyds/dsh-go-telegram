@@ -88,6 +88,13 @@ def save_api(api_id_value, api_hash_value):
     )
     API_FILE.chmod(0o600)
 
+def redact(value, *secrets):
+    text = str(value)
+    for secret in secrets:
+        if secret:
+            text = text.replace(str(secret), "***")
+    return text
+
 
 def profile_name(me):
     name = " ".join(x for x in [getattr(me, "first_name", ""), getattr(me, "last_name", "")] if x).strip()
@@ -223,9 +230,10 @@ async def async_start(api_id_value, api_hash_value, phone_value):
     api_id = int(api_id_value)
     api_hash = str(api_hash_value)
     phone = str(phone_value)
-    save_api(api_id, api_hash)
-    client = make_client(api_id, api_hash, ACCOUNT)
+    client = None
     try:
+        save_api(api_id, api_hash)
+        client = make_client(api_id, api_hash, ACCOUNT)
         await client.connect()
         if await client.is_user_authorized():
             me = await client.get_me()
@@ -236,17 +244,19 @@ async def async_start(api_id_value, api_hash_value, phone_value):
     except Exception as exc:
         return ("error", None, f"{type(exc).__name__}: {exc}")
     finally:
-        try:
-            await client.disconnect()
-        except Exception:
-            pass
+        if client is not None:
+            try:
+                await client.disconnect()
+            except Exception:
+                pass
 
 
 async def async_code(code_value):
     from telethon.errors import SessionPasswordNeededError
 
-    client = make_client(api_id, api_hash, ACCOUNT)
+    client = None
     try:
+        client = make_client(api_id, api_hash, ACCOUNT)
         await client.connect()
         try:
             await client.sign_in(phone, str(code_value), phone_code_hash=phone_code_hash)
@@ -257,15 +267,17 @@ async def async_code(code_value):
     except Exception as exc:
         return ("error", None, f"{type(exc).__name__}: {exc}")
     finally:
-        try:
-            await client.disconnect()
-        except Exception:
-            pass
+        if client is not None:
+            try:
+                await client.disconnect()
+            except Exception:
+                pass
 
 
 async def async_2fa(password_value):
-    client = make_client(api_id, api_hash, ACCOUNT)
+    client = None
     try:
+        client = make_client(api_id, api_hash, ACCOUNT)
         await client.connect()
         await client.sign_in(password=str(password_value))
         me = await client.get_me()
@@ -273,10 +285,11 @@ async def async_2fa(password_value):
     except Exception as exc:
         return ("error", None, f"{type(exc).__name__}: {exc}")
     finally:
-        try:
-            await client.disconnect()
-        except Exception:
-            pass
+        if client is not None:
+            try:
+                await client.disconnect()
+            except Exception:
+                pass
 
 
 def html_page():
@@ -310,17 +323,24 @@ button{width:100%;padding:11px;margin-top:14px;border:0;border-radius:9px;backgr
 <div id="err" class="err" style="display:none"></div>
 <p id="status" class="muted"></p>
 </div><script>
+let state = null;
 let uiMode='api';
 function show(id,on){document.getElementById(id).style.display=on?'block':'none'}
 function showBot(){uiMode='bot';render(state||{});}
 function showPhone(){uiMode='api';render(state||{});}
 function render(s){
- const err=document.getElementById('err'); err.style.display=s.error?'block':'none'; err.textContent=s.error||'';
- const botForm=uiMode==='bot'&&s.status!=='logged_in';
- show('phoneForm',uiMode==='api'&&['need_phone','error','need_bot'].includes(s.status));
+ state = s;
+ const botMode = uiMode==='bot';
+ const showError = botMode ? (s.mode==='bot' && s.error) : (s.status==='error' && s.error);
+ const err=document.getElementById('err'); err.style.display=showError?'block':'none'; err.textContent=showError||'';
+ const botForm=botMode&&s.status!=='logged_in';
+ show('phoneForm',!botMode&&['need_phone','error','need_bot'].includes(s.status));
  show('botForm',botForm);
- show('codeForm',s.status==='need_code'); show('twofaForm',s.status==='need_2fa'); show('doneWrap',s.status==='logged_in');
- document.getElementById('status').textContent=s.hint||s.status||'';
+ show('codeForm',!botMode&&s.status==='need_code'); show('twofaForm',!botMode&&s.status==='need_2fa'); show('doneWrap',s.status==='logged_in');
+ let hint=s.hint||s.status||'';
+ if (botMode && s.status!=='logged_in') hint='输入 BotFather 提供的机器人 Token';
+ if (!botMode && s.status==='need_bot') hint='输入 API ID、API Hash 和手机号（含国家区号）';
+ document.getElementById('status').textContent=hint;
 }
 async function poll(){try{const r=await fetch('/api/state');render(await r.json())}catch(e){}}
 async function act(action,data){try{const r=await fetch('/api/action',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({action,...data})});render(await r.json())}catch(e){render({error:String(e)})}}
@@ -361,6 +381,10 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         global state
+        if self.path == "/api/shutdown":
+            self.send_json({"ok": True})
+            threading.Timer(0.2, lambda: os._exit(0)).start()
+            return
         if self.path != "/api/action":
             self.send_error(404)
             return
@@ -385,7 +409,7 @@ class Handler(BaseHTTPRequestHandler):
                     elif status == "need_code":
                         state = {**state, "status": "need_code", "mode": "code", "error": "", "hint": error}
                     else:
-                        state = {**state, "status": "error", "error": error}
+                        state = {**state, "status": "error", "error": redact(error, data.get("api_hash"), data.get("phone"))}
             elif action == "code":
                 if not phone or not phone_code_hash:
                     state = {**state, "status": "need_phone", "error": "请先发送验证码"}
@@ -396,17 +420,17 @@ class Handler(BaseHTTPRequestHandler):
                     elif status == "need_2fa":
                         state = {**state, "status": "need_2fa", "mode": "2fa", "error": "", "hint": error}
                     else:
-                        state = {**state, "status": "need_code", "mode": "code", "error": error}
+                        state = {**state, "status": "need_code", "mode": "code", "error": redact(error, phone, data.get("code"))}
             elif action == "2fa":
                 status, me, error = asyncio.run(async_2fa(data.get("password", "")))
                 if status == "logged_in":
                     finalize(me)
                 else:
-                    state = {**state, "status": "need_2fa", "mode": "2fa", "error": error}
+                    state = {**state, "status": "need_2fa", "mode": "2fa", "error": redact(error, data.get("password"))}
             elif action == "bot":
                 token = str(data.get("token", "")).strip()
                 if not re.match(r"^[0-9]+:[A-Za-z0-9_-]{20,}$", token):
-                    state = {**state, "status": "need_bot", "mode": "bot", "error": "机器人 Token 格式不正确"}
+                    state = {**state, "status": "need_bot", "mode": "bot", "error": "机器人 Token 格式不正确", "hint": "输入 BotFather 提供的机器人 Token"}
                 else:
                     try:
                         res = bot_api(token, "getMe")
@@ -415,16 +439,17 @@ class Handler(BaseHTTPRequestHandler):
                             save_bot_token(token, me)
                             finalize_bot(me, token)
                         else:
-                            state = {**state, "status": "need_bot", "mode": "bot", "error": res.get("description") or "机器人 Token 无效"}
+                            state = {**state, "status": "need_bot", "mode": "bot", "error": redact(res.get("description") or "机器人 Token 无效", token), "hint": "输入 BotFather 提供的机器人 Token"}
                     except urllib.error.HTTPError as exc:
                         try:
                             body = json.loads(exc.read().decode("utf-8"))
                             message = body.get("description") or f"HTTP {exc.code}"
                         except Exception:
                             message = f"HTTP {exc.code}"
-                        state = {**state, "status": "need_bot", "mode": "bot", "error": message}
+                        state = {**state, "status": "need_bot", "mode": "bot", "error": redact(message, token), "hint": "输入 BotFather 提供的机器人 Token"}
                     except Exception as exc:
-                        state = {**state, "status": "need_bot", "mode": "bot", "error": str(exc)}
+                        message = str(exc).replace(token, "***")
+                        state = {**state, "status": "need_bot", "mode": "bot", "error": redact(message, token), "hint": "输入 BotFather 提供的机器人 Token"}
             else:
                 state = {**state, "error": "未知操作"}
             self.send_json(state)

@@ -145,11 +145,17 @@ def run_json(action):
     except urllib.error.HTTPError as exc:
         try:
             data = json.loads(exc.read().decode("utf-8"))
-            return {"ok": False, "error": data.get("description") or f"HTTP {exc.code}"}
+            message = data.get("description") or f"HTTP {exc.code}"
         except Exception:
-            return {"ok": False, "error": f"HTTP {exc.code}"}
+            message = f"HTTP {exc.code}"
+        if token:
+            message = str(message).replace(token, "***")
+        return {"ok": False, "error": message}
     except Exception as exc:
-        return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+        message = f"{type(exc).__name__}: {exc}"
+        if token:
+            message = message.replace(token, "***")
+        return {"ok": False, "error": message}
 
 
 def main():

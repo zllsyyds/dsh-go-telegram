@@ -1,6 +1,6 @@
 {
   "name": "dsh-go-telegram",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "DSH Go native Telegram multi-account plugin (Web + API + Bot).",
   "type": "module",
   "main": "lib/index.js",

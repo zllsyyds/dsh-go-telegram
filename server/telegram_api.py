@@ -2,12 +2,12 @@
 """Multi-account Telegram API helper for the local DSH Telegram plugin.
 
 Interactive mode:
-  python telegram_user.py configure
-  python telegram_user.py login [phone|qr]
-  python telegram_user.py status
+  python telegram_api.py configure
+  python telegram_api.py login [phone|qr]
+  python telegram_api.py status
 
 JSON mode (used by the DSH tool):
-  echo '{"action":"status"}' | python telegram_user.py json
+  echo '{"action":"status"}' | python telegram_api.py json
 """
 
 import asyncio
@@ -32,11 +32,14 @@ def secure_file(path: Path):
 
 def load_api():
     if API_FILE.exists():
-        data = json.loads(API_FILE.read_text(encoding="utf-8"))
-        api_id = data.get("api_id")
-        api_hash = data.get("api_hash")
-        if api_id and api_hash:
-            return int(api_id), str(api_hash)
+        try:
+            data = json.loads(API_FILE.read_text(encoding="utf-8"))
+            api_id = data.get("api_id")
+            api_hash = data.get("api_hash")
+            if api_id and api_hash:
+                return int(api_id), str(api_hash)
+        except Exception:
+            pass
     api_id = os.environ.get("TG_API_ID") or os.environ.get("DSH_TG_API_ID")
     api_hash = os.environ.get("TG_API_HASH") or os.environ.get("DSH_TG_API_HASH")
     if api_id and api_hash:
@@ -140,8 +143,9 @@ async def login(mode="phone", account="main"):
         print("还没有配置 api_id / api_hash，先运行 configure。")
         configure()
         api = load_api()
-    client = make_client(*api, account)
+    client = None
     try:
+        client = make_client(*api, account)
         await client.connect()
         if not await client.is_user_authorized():
             if mode == "qr":
@@ -166,7 +170,11 @@ async def login(mode="phone", account="main"):
         me = await client.get_me()
         print(f"已登录：{getattr(me, 'first_name', '')} (@{getattr(me, 'username', '-')}) id={me.id}")
     finally:
-        await client.disconnect()
+        if client is not None:
+            try:
+                await client.disconnect()
+            except Exception:
+                pass
         for path in session_files(account):
             secure_file(path)
 
@@ -237,8 +245,9 @@ async def run_json(action):
     account = str(action.get("account") or "main")
     if api is None:
         return {"ok": False, "error": "缺少 api_id / api_hash：先运行 python telegram_api.py configure"}
-    client = make_client(*api, account)
+    client = None
     try:
+        client = make_client(*api, account)
         await client.connect()
         if not await client.is_user_authorized():
             return {"ok": False, "error": f"账号 {account} 还没有登录 Telegram API"}
@@ -415,12 +424,16 @@ async def run_json(action):
     except errors.FloodWaitError as exc:
         return {"ok": False, "error": f"Telegram 限流，需等待 {exc.seconds} 秒"}
     except Exception as exc:
-        return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+        message = f"{type(exc).__name__}: {exc}"
+        if api is not None:
+            message = message.replace(str(api[1]), "***")
+        return {"ok": False, "error": message}
     finally:
-        try:
-            await client.disconnect()
-        except Exception:
-            pass
+        if client is not None:
+            try:
+                await client.disconnect()
+            except Exception:
+                pass
         for path in session_files(account):
             secure_file(path)
 
@@ -428,7 +441,7 @@ async def run_json(action):
 def main():
     argv = sys.argv[1:]
     if not argv:
-        print("用法: telegram_user.py configure | login [phone|qr] | status")
+        print("用法: telegram_api.py configure | login [phone|qr] | status")
         return 0
     cmd = argv[0]
     if cmd == "configure":

@@ -10,7 +10,7 @@
 - API 账号：Telethon，使用 `api_id` / `api_hash` + 手机号验证码 + 两步验证
 - 机器人账号：Telegram Bot API，使用 BotFather Token 登录
 - 多账号：每个账号独立 profile / session
-- 账号管理面板：查看、切换、添加、退出
+- 账号管理：查看、切换、添加、退出
 - 插件停用/启用
 - 自动读取 Telegram 显示名称，不要求用户填写账号名
 - 工具：`telegram_web`、`telegram_api`、`telegram_bot`
@@ -41,7 +41,7 @@ python3 -m pip install -r server/requirements.txt
 ## 安装到 DSH Go
 
 ```sh
-dsh plugin --profile web add /path/to/ksuadb-telegram-web
+dsh plugin --profile web add /path/to/dsh-go-telegram
 ```
 
 ## 登录方式
