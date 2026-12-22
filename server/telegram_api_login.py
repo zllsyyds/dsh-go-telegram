@@ -12,6 +12,9 @@ import ssl
 import sys
 import threading
 import time
+import urllib.error
+import urllib.parse
+import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -52,6 +55,7 @@ phone = ""
 phone_code_hash = ""
 api_id = 0
 api_hash = ""
+BOT_DIR = BASE / "tg-bot-accounts"
 
 
 def read_map():
@@ -90,6 +94,78 @@ def profile_name(me):
     if not name:
         name = getattr(me, "username", None) or f"id{me.id}"
     return name
+
+
+def bot_token_file(account):
+    BOT_DIR.mkdir(parents=True, exist_ok=True)
+    return BOT_DIR / f"{safe_account_name(account)}.json"
+
+
+def bot_api(token, method, params=None):
+    url = f"https://api.telegram.org/bot{token}/{method}"
+    data = urllib.parse.urlencode(params or {}).encode("utf-8") if params else None
+    request = urllib.request.Request(url, data=data)
+    with urllib.request.urlopen(request, timeout=20) as response:
+        return json.loads(response.read().decode("utf-8"))
+
+
+def finalize_bot(me, token):
+    global state
+    username = me.get("username")
+    name = ("@" + str(username)) if username else str(me.get("first_name") or f"bot{me.get('id', '')}")
+    final_name = safe_account_name(name)
+    if not final_name:
+        final_name = ACCOUNT
+    data = read_map()
+    base = final_name
+    index = 2
+    while final_name != ACCOUNT and (final_name in data["accounts"] or bot_token_file(final_name).exists()):
+        final_name = f"{base}-{index}"
+        index += 1
+    old_path = bot_token_file(ACCOUNT)
+    new_path = bot_token_file(final_name)
+    if final_name != ACCOUNT and old_path.exists() and not new_path.exists():
+        try:
+            old_path.rename(new_path)
+        except Exception:
+            pass
+    old = data["accounts"].get(ACCOUNT, {})
+    old.pop("temp", None)
+    data["accounts"].pop(ACCOUNT, None)
+    data["accounts"][final_name] = {
+        **old,
+        "backend": "bot",
+        "is_bot": True,
+        "logged_in": True,
+        "port": PORT,
+        "url": LOCAL_URL,
+        "profile_name": name,
+        "username": username,
+        "user_id": me.get("id"),
+        "token_file": str(new_path),
+        "checked_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+    }
+    data["lastAccount"] = final_name
+    write_map(data)
+    state = {
+        **state,
+        "status": "logged_in",
+        "mode": "logged_in",
+        "error": "",
+        "account": final_name,
+        "hint": "机器人登录成功，可以关闭此页面",
+    }
+
+
+def save_bot_token(token, me):
+    path = bot_token_file(ACCOUNT)
+    path.write_text(json.dumps({
+        "token": token,
+        "id": me.get("id"),
+        "username": me.get("username"),
+        "first_name": me.get("first_name"),
+    }, ensure_ascii=False), encoding="utf-8")
+    path.chmod(0o600)
 
 
 def finalize(me):
@@ -205,7 +281,7 @@ async def async_2fa(password_value):
 
 def html_page():
     return """<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Telegram API 登录</title>
+<title>Telegram API / 机器人登录</title>
 <style>
 body{font-family:system-ui,sans-serif;background:#f5f6f8;color:#222;margin:0;padding:20px}
 .box{max-width:460px;margin:auto;background:#fff;border-radius:14px;padding:20px;box-shadow:0 2px 12px #0001}
@@ -214,24 +290,36 @@ label{display:block;margin-top:14px;font-size:13px;color:#555}input{box-sizing:b
 button{width:100%;padding:11px;margin-top:14px;border:0;border-radius:9px;background:#2b6de5;color:#fff;font-size:15px}
 .err{color:#b00020;margin-top:10px;white-space:pre-wrap}.ok{color:#087b2f;margin-top:10px;white-space:pre-wrap}
 </style></head><body><div class="box">
-<h1>Telegram API 登录</h1>
-<p class="muted">凭据只保存在本机。API ID / API Hash 在 my.telegram.org 创建；验证码和两步验证密码不要发到聊天。</p>
+<h1>Telegram API / 机器人登录</h1>
+<p class="muted">凭据只保存在本机。API 用户登录需要 API ID / API Hash；机器人登录使用 BotFather Token。验证码和两步验证密码不要发到聊天。</p>
 <div id="phoneForm">
 <label>API ID</label><input id="api_id" inputmode="numeric" placeholder="数字">
 <label>API Hash</label><input id="api_hash" type="password" autocomplete="off">
 <label>手机号（含国家区号）</label><input id="phone" placeholder="+8613800000000">
 <button onclick="startLogin()">发送验证码</button>
+<button onclick="showBot()" style="background:#666">机器人 Token 登录</button>
+</div>
+<div id="botForm" style="display:none">
+<label>机器人 Token</label><input id="bot_token" type="password" autocomplete="off">
+<button onclick="sendBot()">机器人登录</button>
+<button onclick="showPhone()" style="background:#666">返回 API 登录</button>
 </div>
 <div id="codeForm" style="display:none"><label>Telegram 验证码</label><input id="code" inputmode="numeric"><button onclick="sendCode()">提交验证码</button></div>
 <div id="twofaForm" style="display:none"><label>两步验证密码</label><input id="password" type="password"><button onclick="sendPassword()">提交密码</button></div>
-<div id="doneWrap" class="ok" style="display:none">已登录 Telegram API，可以关闭此页面。</div>
+<div id="doneWrap" class="ok" style="display:none">登录成功，可以关闭此页面。</div>
 <div id="err" class="err" style="display:none"></div>
 <p id="status" class="muted"></p>
 </div><script>
+let uiMode='api';
 function show(id,on){document.getElementById(id).style.display=on?'block':'none'}
+function showBot(){uiMode='bot';render(state||{});}
+function showPhone(){uiMode='api';render(state||{});}
 function render(s){
  const err=document.getElementById('err'); err.style.display=s.error?'block':'none'; err.textContent=s.error||'';
- show('phoneForm',s.status==='need_phone'||s.status==='error'); show('codeForm',s.status==='need_code'); show('twofaForm',s.status==='need_2fa'); show('doneWrap',s.status==='logged_in');
+ const botForm=uiMode==='bot'&&s.status!=='logged_in';
+ show('phoneForm',uiMode==='api'&&['need_phone','error','need_bot'].includes(s.status));
+ show('botForm',botForm);
+ show('codeForm',s.status==='need_code'); show('twofaForm',s.status==='need_2fa'); show('doneWrap',s.status==='logged_in');
  document.getElementById('status').textContent=s.hint||s.status||'';
 }
 async function poll(){try{const r=await fetch('/api/state');render(await r.json())}catch(e){}}
@@ -239,6 +327,7 @@ async function act(action,data){try{const r=await fetch('/api/action',{method:'P
 function startLogin(){act('start',{api_id:document.getElementById('api_id').value.trim(),api_hash:document.getElementById('api_hash').value.trim(),phone:document.getElementById('phone').value.trim()})}
 function sendCode(){act('code',{code:document.getElementById('code').value.trim()})}
 function sendPassword(){act('2fa',{password:document.getElementById('password').value})}
+function sendBot(){act('bot',{token:document.getElementById('bot_token').value.trim()})}
 setInterval(poll,2000);poll();
 </script></body></html>"""
 
@@ -314,6 +403,28 @@ class Handler(BaseHTTPRequestHandler):
                     finalize(me)
                 else:
                     state = {**state, "status": "need_2fa", "mode": "2fa", "error": error}
+            elif action == "bot":
+                token = str(data.get("token", "")).strip()
+                if not re.match(r"^[0-9]+:[A-Za-z0-9_-]{20,}$", token):
+                    state = {**state, "status": "need_bot", "mode": "bot", "error": "机器人 Token 格式不正确"}
+                else:
+                    try:
+                        res = bot_api(token, "getMe")
+                        if res.get("ok"):
+                            me = res.get("result") or {}
+                            save_bot_token(token, me)
+                            finalize_bot(me, token)
+                        else:
+                            state = {**state, "status": "need_bot", "mode": "bot", "error": res.get("description") or "机器人 Token 无效"}
+                    except urllib.error.HTTPError as exc:
+                        try:
+                            body = json.loads(exc.read().decode("utf-8"))
+                            message = body.get("description") or f"HTTP {exc.code}"
+                        except Exception:
+                            message = f"HTTP {exc.code}"
+                        state = {**state, "status": "need_bot", "mode": "bot", "error": message}
+                    except Exception as exc:
+                        state = {**state, "status": "need_bot", "mode": "bot", "error": str(exc)}
             else:
                 state = {**state, "error": "未知操作"}
             self.send_json(state)
