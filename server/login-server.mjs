@@ -2,107 +2,72 @@
 // Serves a small localhost page; drives the official Telegram Web client in
 // headless Chromium. No user api_id/api_hash is required.
 
-import http from 'node:http'
 import https from 'node:https'
 import fs from 'node:fs'
 import path from 'node:path'
-import { createRequire } from 'node:module'
+import { BASE, loadChromium } from './runtime.mjs'
+import { mutateMap, activeAccountOf, isTempAccount, normalizeAccount, uniqueName } from '../lib/accounts.mjs'
+import { loginPage } from './web-page.mjs'
 
-let chromium
-try {
-  ({ chromium } = createRequire('/root/.config/ksu-adb-control/tg-web-browser/package.json')('playwright'))
-} catch {
-  ({ chromium } = createRequire(import.meta.url)('playwright'))
-}
-
-const PORT = Number(process.env.TG_WEB_LOGIN_PORT || 3099)
-const ACCOUNT = String(process.env.TG_WEB_ACCOUNT || 'main').trim() || 'main'
-const IS_TEMP_ACCOUNT = ACCOUNT === 'login' || ACCOUNT.startsWith('login-')
-const ACCOUNTS_DIR = '/root/.config/ksu-adb-control/tg-web-accounts'
+const chromium = loadChromium()
+const PORT = Number(process.env.TG_WEB_LOGIN_PORT)
+const ACCOUNT = normalizeAccount(process.env.TG_WEB_ACCOUNT)
+const INSTANCE = process.env.TG_LOGIN_INSTANCE
+if (!INSTANCE) throw new Error('登录实例未初始化')
+const ACCOUNTS_DIR = path.join(BASE,'tg-web-accounts')
 const PROFILE_DIR = path.join(ACCOUNTS_DIR, ACCOUNT)
-const LEGACY_PROFILE_DIR = '/root/.config/ksu-adb-control/tg-web-profile'
-const PORT_MAP = '/root/.config/ksu-adb-control/tg-web-accounts.json'
-const CERT_FILE = '/root/.config/ksu-adb-control/tg-web-cert.pem'
-const KEY_FILE = '/root/.config/ksu-adb-control/tg-web-key.pem'
+const CERT_FILE = path.join(BASE,'tg-web-cert.pem')
+const KEY_FILE = path.join(BASE,'tg-web-key.pem')
 const HOME_URL = 'https://web.telegram.org/a/'
-const USE_HTTPS = fs.existsSync(CERT_FILE) && fs.existsSync(KEY_FILE)
-const SCHEME = USE_HTTPS ? 'https' : 'http'
-const LOCAL_URL = `${SCHEME}://127.0.0.1:${PORT}`
-
-function readAccountMap() {
-  try {
-    const parsed = JSON.parse(fs.readFileSync(PORT_MAP, 'utf8'))
-    if (parsed && typeof parsed === 'object' && parsed.accounts) return parsed
-  } catch {
-    // missing or malformed map
-  }
-  return { accounts: {} }
-}
-
-function writeAccountMap(map) {
-  const tmp = `${PORT_MAP}.${process.pid}.${Date.now()}.tmp`
-  try {
-    fs.writeFileSync(tmp, JSON.stringify(map, null, 2))
-    fs.chmodSync(tmp, 0o600)
-    fs.renameSync(tmp, PORT_MAP)
-  } catch {
-    try { fs.rmSync(tmp, { force: true }) } catch { /* ignore */ }
-  }
-}
-
-function updateAccountMap(patch) {
-  const map = readAccountMap()
-  map.accounts[ACCOUNT] = { ...(map.accounts[ACCOUNT] || {}), ...patch }
-  map.lastAccount = ACCOUNT
-  writeAccountMap(map)
-}
-
-function safeAccountName(value) {
-  return String(value || '').trim().replace(/\s+/g, '_').replace(/[^\p{L}\p{N}_-]/gu, '').slice(0, 40)
-}
-
-function finalizeTempAccount(profileName) {
-  const map = readAccountMap()
-  let finalName = IS_TEMP_ACCOUNT ? safeAccountName(profileName) : ACCOUNT
-  if (!finalName) finalName = ACCOUNT
-  if (finalName !== ACCOUNT) {
-    let index = 2
-    const base = finalName
-    while (finalName !== ACCOUNT && (map.accounts[finalName] || fs.existsSync(path.join(ACCOUNTS_DIR, finalName)))) {
-      finalName = `${base}-${index}`
-      index += 1
-    }
-    const target = path.join(ACCOUNTS_DIR, finalName)
+const LOCAL_URL = `https://127.0.0.1:${PORT}`
+let stopped = false
+let safeToDiscard = false
+let verified = false
+let lastActivity = Date.now()
+let completed = 0
+async function stop() {
+  if (stopped) return
+  stopped = true
+  server.close()
+  setTimeout(() => process.exit(0), 3000).unref()
+  if (!verified && page && !page.isClosed()) {
     try {
-      if (!fs.existsSync(target)) fs.renameSync(PROFILE_DIR, target)
-    } catch {
-      finalName = ACCOUNT
+      safeToDiscard = await page.locator('#auth-phone-number-form:visible, #auth-code-form:visible, #auth-password-form:visible, .qr-container:visible').count() > 0 && !(await isLoggedIn())
+    } catch { safeToDiscard = false }
+  }
+  await closeBrowserAfterLogin()
+  if (safeToDiscard && !verified && ACCOUNT===`login-web-${INSTANCE.slice(0,12)}`) {
+    try { fs.rmSync(PROFILE_DIR,{recursive:true,force:true}) } catch {}
+  }
+  process.exit(0)
+}
+async function finishLogin(profileName) {
+  return mutateMap((map, rollback) => {
+    const old = map.accounts[ACCOUNT]
+    if (stopped || map.enabled === false || map.pendingLogin !== ACCOUNT || old?.instance !== INSTANCE) throw Error('登录已取消')
+    const current = activeAccountOf(map)
+    let name = ACCOUNT
+    if (isTempAccount(ACCOUNT)) {
+      name = uniqueName(map, profileName, n => fs.existsSync(path.join(ACCOUNTS_DIR,n)))
+      const dest = path.join(ACCOUNTS_DIR,name)
+      fs.renameSync(PROFILE_DIR,dest)
+      rollback(() => fs.renameSync(dest,PROFILE_DIR))
+      delete map.accounts[ACCOUNT]
     }
-  }
-  const old = map.accounts[ACCOUNT] || {}
-  delete map.accounts[ACCOUNT]
-  map.accounts[finalName] = {
-    ...old,
-    logged_in: true,
-    port: PORT,
-    url: LOCAL_URL,
-    profile_name: profileName,
-    checked_at: new Date().toISOString(),
-  }
-  map.lastAccount = finalName
-  writeAccountMap(map)
-  return finalName
+    map.accounts[name] = {backend:'web', logged_in:true, profile_name:profileName || name, checked_at:new Date().toISOString()}
+    map.pendingLogin = null
+    map.activeAccount = current || name
+    map.lastAccount = name
+    return name
+  })
 }
-
-fs.mkdirSync(ACCOUNTS_DIR, { recursive: true })
-if (ACCOUNT === 'main' && !fs.existsSync(PROFILE_DIR) && fs.existsSync(LEGACY_PROFILE_DIR)) {
-  fs.cpSync(LEGACY_PROFILE_DIR, PROFILE_DIR, { recursive: true })
-}
-fs.mkdirSync(PROFILE_DIR, { recursive: true })
+fs.mkdirSync(PROFILE_DIR,{recursive:true,mode:0o700})
 
 let context = null
 let page = null
+let qrCache = null
 let state = {
+  instance: INSTANCE,
   status: 'starting',
   mode: 'loading',
   error: '',
@@ -129,9 +94,7 @@ async function pageText(selector) {
 async function isLoggedIn() {
   if (!page || page.isClosed()) return state.status === 'logged_in'
   try {
-    if ((await page.locator('#telegram-search-input').count()) > 0) return true
-    const auth = await page.locator('#auth-phone-number-form, #auth-code-form, #auth-password-form, .auth-form.qr').count()
-    if (auth === 0 && (await page.locator('#telegram-search-input').count()) > 0) return true
+    if (await page.locator('#telegram-search-input').first().isVisible()) return true
   } catch {
     return false
   }
@@ -150,6 +113,7 @@ async function closeBrowserAfterLogin() {
 
 async function refresh() {
   if (state.status === 'logged_in') return state
+  if (state.status === 'error' && !page) return state
   if (!page || page.isClosed()) {
     state.status = 'starting'
     state.mode = 'loading'
@@ -157,33 +121,23 @@ async function refresh() {
   }
   try {
     if (await isLoggedIn()) {
-      state = { ...state, status: 'logged_in', mode: 'logged_in', error: '', qr: null }
+      verified = true
       let profileName = ''
       try {
-        const nameLoc = page.locator('.account-menu-item .fullName, .account-menu-item .title').first()
-            await nameLoc.waitFor({ state: 'attached', timeout: 5000 }).catch(() => {})
-            profileName = (await nameLoc.innerText({ timeout: 1500 })).trim()
+        const nameLoc = page.locator('.account-menu-item').first()
+        await nameLoc.waitFor({ state: 'attached', timeout: 10000 }).catch(() => {})
+        if (await nameLoc.count()) profileName = (await nameLoc.innerText({ timeout: 1500 })).trim()
       } catch {
         profileName = ''
       }
       await closeBrowserAfterLogin()
-      let finalAccount = ACCOUNT
-      if (IS_TEMP_ACCOUNT) {
-        finalAccount = finalizeTempAccount(profileName)
-      } else {
-        updateAccountMap({
-          logged_in: true,
-          port: PORT,
-          url: LOCAL_URL,
-          profile_name: profileName,
-          checked_at: new Date().toISOString(),
-        })
-      }
-      state = { ...state, account: finalAccount }
+      const finalAccount = await finishLogin(profileName)
+      completed = Date.now()
+      state = { ...state, status: 'logged_in', mode: 'logged_in', error: '', qr: null, account: finalAccount }
       return state
     }
 
-    if ((await page.locator('#auth-password-form').count()) > 0) {
+    if (await page.locator('#auth-password-form').first().isVisible()) {
       state.status = 'need_2fa'
       state.mode = '2fa'
       state.error = await pageText('#auth-password-form .error')
@@ -191,14 +145,14 @@ async function refresh() {
       state.qr = null
       return state
     }
-    if ((await page.locator('#auth-code-form').count()) > 0) {
+    if (await page.locator('#auth-code-form').first().isVisible()) {
       state.status = 'need_code'
       state.mode = 'code'
       state.error = await pageText('#auth-code-form .error')
       state.qr = null
       return state
     }
-    if ((await page.locator('#auth-phone-number-form').count()) > 0) {
+    if (await page.locator('#auth-phone-number-form').first().isVisible()) {
       state.status = 'need_phone'
       state.mode = 'phone'
       state.error = await pageText('#auth-phone-number-form .error')
@@ -206,31 +160,38 @@ async function refresh() {
       return state
     }
 
-    // QR login page
+    // QR login page (cache screenshot to avoid flicker / CPU every poll)
     const qr = page.locator('.qr-container').first()
-    if ((await qr.count()) > 0) {
-      try {
-        const buf = await qr.screenshot({ type: 'png', timeout: 5000 })
-        state.qr = `data:image/png;base64,${buf.toString('base64')}`
-      } catch {
-        state.qr = null
+    if (await qr.isVisible()) {
+      const now = Date.now()
+      const token = await qr.getAttribute('data-token').catch(() => null)
+      const key = `${page.url()}|${token || ''}`
+      if (!qrCache || qrCache.key !== key || now - qrCache.at > 20000) {
+        try {
+          const buf = await qr.screenshot({ type: 'png', timeout: 5000 })
+          qrCache = { key, at: now, data: `data:image/png;base64,${buf.toString('base64')}` }
+        } catch {
+          if (!qrCache) qrCache = { key, at: now, data: null }
+        }
       }
+      state.qr = qrCache.data
       state.status = 'need_qr'
       state.mode = 'qr'
       state.error = ''
-      state.hint = await pageText('body')
+      state.hint = ''
       return state
     }
+    qrCache = null
 
     state.status = 'loading'
     state.mode = 'loading'
     state.error = ''
     state.qr = null
-    state.hint = await pageText('body')
+    state.hint = ''
   } catch (error) {
     state.status = 'error'
     state.mode = 'error'
-    state.error = String(error?.message || error)
+    state.error = '读取登录状态失败，请返回面板重试'
   }
   return state
 }
@@ -246,11 +207,11 @@ async function startBrowser() {
   page = context.pages()[0] || await context.newPage()
   await page.goto(HOME_URL, { waitUntil: 'domcontentloaded', timeout: 60000 })
   await sleep(3500)
-  await refresh()
+  await serial(refresh)
 }
 
 async function ensureLoginPage() {
-  if (!context) await startBrowser()
+  if (!context) throw Error('请重新打开登录页')
   if (!page || page.isClosed()) {
     page = context.pages()[0] || await context.newPage()
     await page.goto(HOME_URL, { waitUntil: 'domcontentloaded', timeout: 60000 })
@@ -264,7 +225,7 @@ async function actionPhone(phone) {
   if (!/^\+\d[\d\s-]{5,}$/.test(phoneValue)) {
     return { ...state, error: '手机号需要包含国家区号，例如 +8613800000000' }
   }
-  if ((await page.locator('#sign-in-phone-number').count()) === 0) {
+  if (!(await page.locator('#sign-in-phone-number').first().isVisible())) {
     const phoneLink = page.getByText(/LOG IN BY PHONE NUMBER/i).first()
     if ((await phoneLink.count()) > 0) {
       await phoneLink.click()
@@ -307,147 +268,76 @@ async function actionPassword(password) {
 
 async function actionQrRefresh() {
   await ensureLoginPage()
+  qrCache = null
   await page.reload({ waitUntil: 'domcontentloaded', timeout: 60000 })
   await sleep(3500)
   return refresh()
 }
 
-function htmlPage() {
-  return `<!doctype html>
-<html lang="zh-CN">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Telegram Web 登录</title>
-<style>
-  body{font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;margin:0;padding:18px;background:#f5f7fb;color:#111}
-  .card{max-width:460px;margin:0 auto;background:#fff;border-radius:16px;padding:20px;box-shadow:0 6px 28px #0001}
-  h1{font-size:20px;margin:0 0 8px} p{line-height:1.55;color:#555;font-size:14px}
-  label{display:block;margin:12px 0 6px;font-size:13px;color:#555}
-  input{width:100%;box-sizing:border-box;padding:12px;border:1px solid #d7dce3;border-radius:10px;font-size:16px}
-  button{width:100%;margin-top:12px;padding:12px;border:0;border-radius:10px;background:#3390ec;color:#fff;font-size:16px}
-  button.secondary{background:#eef3fb;color:#1f5f9e}
-  .qr{width:240px;height:240px;display:block;margin:12px auto;image-rendering:pixelated}
-  .error{color:#c62828;background:#fff1f1;border-radius:8px;padding:10px;margin-top:10px;font-size:14px;white-space:pre-wrap}
-  .ok{color:#1b7f3a;background:#effbf1;border-radius:8px;padding:12px;margin-top:10px}
-  .muted{color:#777;font-size:13px;margin-top:12px}
-</style>
-</head>
-<body>
-<div class="card">
-  <h1>Telegram Web 登录</h1>
-  <p id="status">正在启动...</p>
-  <div id="error" class="error" style="display:none"></div>
-  <div id="qrWrap" style="display:none">
-    <img id="qr" class="qr" alt="Telegram QR">
-    <p>用手机 Telegram 扫上面的二维码。若当前就在手机上，请用另一台设备打开本页显示二维码；或使用手机号登录。</p>
-    <button class="secondary" onclick="act('qr_refresh')">刷新二维码</button>
-  </div>
-  <div id="phoneWrap" style="display:none">
-    <label>手机号（含国家区号）</label>
-    <input id="phone" inputmode="tel" placeholder="+8613800000000" autocomplete="off">
-    <button onclick="sendPhone()">发送验证码</button>
-  </div>
-  <div id="codeWrap" style="display:none">
-    <label>Telegram 验证码</label>
-    <input id="code" inputmode="numeric" placeholder="输入验证码" autocomplete="off">
-    <button onclick="sendCode()">提交验证码</button>
-  </div>
-  <div id="twofaWrap" style="display:none">
-    <label>两步验证密码</label>
-    <input id="password" type="password" autocomplete="current-password">
-    <p id="hint" class="muted"></p>
-    <button onclick="sendPassword()">提交密码</button>
-  </div>
-  <div id="doneWrap" style="display:none" class="ok">已登录 Telegram，可以关闭此页面。</div>
-  <p class="muted">本页面只监听本机 127.0.0.1，登录凭据保存在本机浏览器 profile，不会发送到聊天。</p>
-</div>
-<script>
-let state = null;
-function show(id, on){ document.getElementById(id).style.display = on ? 'block' : 'none'; }
-function render(s){
-  state = s;
-  const err = document.getElementById('error');
-  if (s.error) { err.style.display='block'; err.textContent=s.error; } else { err.style.display='none'; }
-  const status = document.getElementById('status');
-  const labels = {
-    starting:'正在启动 Telegram Web...', loading:'正在加载...', need_qr:'请扫码登录', need_phone:'请输入手机号',
-    need_code:'请输入验证码', need_2fa:'请输入两步验证密码', logged_in:'已登录', error:'登录服务出错'
-  };
-  status.textContent = labels[s.status] || s.status;
-  show('qrWrap', s.mode === 'qr');
-  show('phoneWrap', s.mode === 'phone');
-  show('codeWrap', s.mode === 'code');
-  show('twofaWrap', s.mode === '2fa');
-  show('doneWrap', s.status === 'logged_in');
-  if (s.qr) document.getElementById('qr').src = s.qr;
-  if (s.hint) document.getElementById('hint').textContent = s.hint;
+let queue = Promise.resolve()
+function serial(fn) {
+  const result = queue.then(fn)
+  queue = result.catch(() => {})
+  return result
 }
-async function poll(){ try { const r = await fetch('/api/state'); render(await r.json()); } catch(e) {} }
-async function act(action, data){
-  const r = await fetch('/api/action', {method:'POST', headers:{'content-type':'application/json'}, body:JSON.stringify({action, ...data})});
-  render(await r.json());
+let submitting = false
+async function handleAction(data) {
+  if (stopped || completed) return state
+  if (data.action === 'phone' && ['qr','phone'].includes(state.mode)) return actionPhone(data.phone)
+  if (data.action === 'code' && state.mode === 'code') return actionCode(data.code)
+  if (data.action === '2fa' && state.mode === '2fa') return actionPassword(data.password)
+  if (data.action === 'qr_refresh' && state.mode === 'qr') return actionQrRefresh()
+  return { ...state, error:'登录步骤已变化，请检查当前页面' }
 }
-function sendPhone(){ act('phone', {phone: document.getElementById('phone').value}); }
-function sendCode(){ act('code', {code: document.getElementById('code').value}); }
-function sendPassword(){ act('2fa', {password: document.getElementById('password').value}); }
-setInterval(poll, 2000); poll();
-</script>
-</body>
-</html>`
-}
-
-const handler = async (req, res) => {
+const handler = async (req,res) => {
+  res.setHeader('Cache-Control','no-store')
+  res.setHeader('Content-Security-Policy',"default-src 'none'; img-src data:; connect-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'")
+  res.setHeader('X-Frame-Options','DENY')
+  res.setHeader('Content-Type','application/json; charset=utf-8')
+  const send = (code,obj) => { res.statusCode = code; res.end(JSON.stringify(obj)) }
   try {
+    if (req.headers.host !== `127.0.0.1:${PORT}` || (req.headers.origin && req.headers.origin !== LOCAL_URL)) return send(403,{error:'无效来源'})
     if (req.method === 'POST' && req.url === '/api/shutdown') {
-      res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' })
-      res.end(JSON.stringify({ ok: true }))
-      setTimeout(() => process.exit(0), 200)
-      return
+      if (req.headers['x-tg-instance'] !== INSTANCE) return send(403,{error:'实例不匹配'})
+      send(200,{ok:true}); return void stop()
     }
     if (req.method === 'GET' && req.url === '/') {
-      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' })
-      res.end(htmlPage())
-      return
+      lastActivity = Date.now()
+      res.setHeader('Content-Type','text/html; charset=utf-8')
+      return res.end(loginPage())
     }
     if (req.method === 'GET' && req.url === '/api/state') {
-      await refresh()
-      res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
-      res.end(JSON.stringify(state))
-      return
+      if (req.headers['x-tg-instance'] === INSTANCE) return send(200,state)
+      if (!submitting) await serial(refresh)
+      return send(200,state)
     }
     if (req.method === 'POST' && req.url === '/api/action') {
+      if (!req.headers['content-type']?.startsWith('application/json')) return send(415,{error:'需要 JSON'})
+      if (submitting) return send(409,{...state,error:'正在提交，请稍候'})
       let body = ''
-      for await (const chunk of req) body += chunk
-      const data = JSON.parse(body || '{}')
-      let next
-      if (data.action === 'phone') next = await actionPhone(data.phone)
-      else if (data.action === 'code') next = await actionCode(data.code)
-      else if (data.action === '2fa') next = await actionPassword(data.password)
-      else if (data.action === 'qr_refresh') next = await actionQrRefresh()
-      else next = { ...state, error: `未知操作 ${data.action}` }
-      res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
-      res.end(JSON.stringify(next))
-      return
+      req.setEncoding('utf8')
+      for await (const chunk of req) {
+        body += chunk
+        if (body.length > 8192) return send(413,{error:'输入过长'})
+      }
+      const data = JSON.parse(body)
+      if (submitting) return send(409,{...state,error:'正在提交，请稍候'})
+      submitting = true
+      lastActivity = Date.now()
+      try { return send(200,await serial(() => handleAction(data))) }
+      finally { submitting = false }
     }
-    res.writeHead(404)
-    res.end('not found')
-  } catch (error) {
-    state = { ...state, status: 'error', mode: 'error', error: String(error?.message || error) }
-    res.writeHead(500, { 'content-type': 'application/json; charset=utf-8' })
-    res.end(JSON.stringify(state))
-  }
+    send(404,{error:'找不到页面'})
+  } catch { send(500,{...state,error:'操作未完成，请检查页面状态后重试'}) }
 }
-
-const server = USE_HTTPS
-  ? https.createServer({ key: fs.readFileSync(KEY_FILE), cert: fs.readFileSync(CERT_FILE) }, handler)
-  : http.createServer(handler)
-
-server.listen(PORT, '127.0.0.1', () => {
-  console.log(`Telegram Web 登录页：${LOCAL_URL}`)
+const server = https.createServer({key:fs.readFileSync(KEY_FILE),cert:fs.readFileSync(CERT_FILE)},handler)
+server.listen(PORT,'127.0.0.1',() => {
+  startBrowser().catch(async () => {
+    await closeBrowserAfterLogin()
+    state = {...state,status:'error',mode:'error',error:'网页启动失败，请检查网络和运行环境后重试'}
+  })
 })
-
-startBrowser().catch((error) => {
-  state = { ...state, status: 'error', mode: 'error', error: String(error?.message || error) }
-  console.error('start failed:', error)
-})
+setInterval(() => {
+  if (Date.now()-(completed || lastActivity) > (completed ? 30000 : 600000)) void stop()
+},3000).unref()
+process.on('SIGTERM',stop)

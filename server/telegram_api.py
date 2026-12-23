@@ -12,13 +12,15 @@ JSON mode (used by the DSH tool):
 
 import asyncio
 import getpass
+import hashlib
 import json
 import os
 import sys
+import tempfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-CONFIG_DIR = Path("/root/.config/ksu-adb-control")
+CONFIG_DIR = Path(os.environ.get("DSH_TG_BASE") or "/root/.config/ksu-adb-control")
 API_FILE = CONFIG_DIR / "telegram_api.json"
 SESSION_DIR = CONFIG_DIR / "tg-api-accounts"
 
@@ -30,19 +32,40 @@ def secure_file(path: Path):
         pass
 
 
-def load_api():
-    if API_FILE.exists():
+def write_json(path, data):
+    """Replace atomically, with no interval in which credentials are readable by others."""
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            json.dump(data, stream, ensure_ascii=False, indent=2)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(tmp, path)
+    finally:
+        Path(tmp).unlink(missing_ok=True)
+
+
+def api_file(account):
+    return SESSION_DIR / f"{safe_account_name(account)}.api.json"
+
+
+def load_api(account="main"):
+    # Only legacy accounts without their own settings use the global fallback.
+    for path in (api_file(account), API_FILE):
+        if not path.exists():
+            continue
         try:
-            data = json.loads(API_FILE.read_text(encoding="utf-8"))
-            api_id = data.get("api_id")
-            api_hash = data.get("api_hash")
-            if api_id and api_hash:
-                return int(api_id), str(api_hash)
-        except Exception:
-            pass
+            data = json.loads(path.read_text(encoding="utf-8"))
+            if data["api_id"] and data["api_hash"]:
+                return int(data["api_id"]), str(data["api_hash"])
+        except (OSError, ValueError, KeyError, TypeError):
+            if path != API_FILE:
+                return None
+        if path != API_FILE:
+            return None
     api_id = os.environ.get("TG_API_ID") or os.environ.get("DSH_TG_API_ID")
     api_hash = os.environ.get("TG_API_HASH") or os.environ.get("DSH_TG_API_HASH")
-    if api_id and api_hash:
+    if api_id and api_id.isdecimal() and api_hash:
         return int(api_id), str(api_hash)
     return None
 
@@ -55,9 +78,8 @@ def configure():
     api_hash = getpass.getpass("api_hash（输入不回显）: ").strip()
     if not api_hash:
         raise SystemExit("api_hash 不能为空")
-    CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-    API_FILE.write_text(json.dumps({"api_id": int(api_id), "api_hash": api_hash}), encoding="utf-8")
-    secure_file(API_FILE)
+    CONFIG_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
+    write_json(API_FILE, {"api_id": int(api_id), "api_hash": api_hash})
     print("已保存 api_id / api_hash（仅本机保存）")
 
 
@@ -69,20 +91,19 @@ def safe_account_name(value):
 
 
 def session_file(account="main"):
-    SESSION_DIR.mkdir(parents=True, exist_ok=True)
+    SESSION_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
     return SESSION_DIR / f"{safe_account_name(account)}.session"
 
 
 def session_files(account="main"):
     base = session_file(account)
-    return [base, Path(str(base) + "-journal")]
+    return [Path(str(base) + suffix) for suffix in ("", "-journal", "-wal", "-shm")]
 
 
-def make_client(api_id, api_hash, account="main"):
+def make_client(api_id, api_hash, account="main", *, path=None):
     from telethon import TelegramClient
 
-    SESSION_DIR.mkdir(parents=True, exist_ok=True)
-    return TelegramClient(str(session_file(account)), api_id, api_hash)
+    return TelegramClient(str(path or session_file(account)), api_id, api_hash)
 
 
 def print_qr(url: str):
@@ -93,7 +114,6 @@ def print_qr(url: str):
     qr.make(fit=True)
     print("请用手机 Telegram「设置 → 设备 → 扫描二维码」扫描：")
     qr.print_ascii(invert=True)
-    print("二维码 URL：", url)
 
 
 async def ensure_authorized(client):
@@ -138,11 +158,13 @@ async def ensure_authorized(client):
 
 
 async def login(mode="phone", account="main"):
-    api = load_api()
+    api = load_api(account)
     if api is None:
         print("还没有配置 api_id / api_hash，先运行 configure。")
         configure()
-        api = load_api()
+        api = load_api(account)
+        if not api:
+            raise SystemExit("账号 API 配置无效")
     client = None
     try:
         client = make_client(*api, account)
@@ -168,6 +190,8 @@ async def login(mode="phone", account="main"):
             else:
                 await ensure_authorized(client)
         me = await client.get_me()
+        if me and not api_file(account).exists():
+            write_json(api_file(account), {"api_id": api[0], "api_hash": api[1]})
         print(f"已登录：{getattr(me, 'first_name', '')} (@{getattr(me, 'username', '-')}) id={me.id}")
     finally:
         if client is not None:
@@ -223,6 +247,7 @@ def msg_dict(msg):
         "text": text[:4000],
         "reply_to": msg.reply_to_msg_id if getattr(msg, "reply_to_msg_id", None) else None,
         "media": bool(msg.media),
+        "media_type": type(msg.media).__name__ if msg.media else None,
     }
 
 
@@ -239,20 +264,31 @@ def user_dict(user):
 
 
 async def run_json(action):
-    from telethon import errors
-
-    api = load_api()
+    try:
+        from telethon import errors
+    except ImportError:
+        return {"ok": False, "error": "缺少 Telethon，请先在插件面板安装运行依赖"}
     account = str(action.get("account") or "main")
+    if account != safe_account_name(account):
+        return {"ok": False, "error": "账号标识无效"}
+    api = load_api(account)
     if api is None:
-        return {"ok": False, "error": "缺少 api_id / api_hash：先运行 python telegram_api.py configure"}
+        return {"ok": False, "error": "账号 API 配置缺失或无效，请在插件面板重新登录"}
+    if not session_file(account).is_file():
+        return {"ok": False, "error": "账号会话不存在，请在插件面板重新登录"}
     client = None
     try:
         client = make_client(*api, account)
         await client.connect()
         if not await client.is_user_authorized():
             return {"ok": False, "error": f"账号 {account} 还没有登录 Telegram API"}
-        me = await client.get_me()
         act = action.get("action")
+        if act == "logout":
+            if await client.log_out() is not True:
+                return {"ok": False, "error": "Telegram 未确认退出，已保留本地账号"}
+            return {"ok": True, "logged_out": True, "account": account}
+
+        me = await client.get_me()
 
         if act in ("status", "whoami"):
             profile_name = " ".join(x for x in [getattr(me, "first_name", ""), getattr(me, "last_name", "")] if x).strip()
@@ -267,13 +303,6 @@ async def run_json(action):
                 "user_id": me.id,
                 "me": user_dict(me),
             }
-
-        if act == "logout":
-            try:
-                await client.log_out()
-            except Exception:
-                pass
-            return {"ok": True, "logged_out": True, "account": account}
 
         if act == "chats":
             limit = min(int(action.get("limit") or 20), 100)
@@ -297,20 +326,44 @@ async def run_json(action):
                 items.append(msg_dict(msg))
             return {"ok": True, "messages": items}
 
+        if act == "search":
+            entity = await resolve_entity(client, action.get("chat"))
+            query = str(action.get("query") or "").strip()
+            if not query:
+                return {"ok": False, "error": "缺少搜索关键词 query"}
+            limit = min(int(action.get("limit") or 20), 100)
+            items = []
+            async for msg in client.iter_messages(entity, search=query, limit=limit):
+                items.append(msg_dict(msg))
+            return {"ok": True, "messages": items}
+
         if act == "send":
             entity = await resolve_entity(client, action.get("chat"))
             text = action.get("text")
             file_path = action.get("file")
             reply_to = action.get("reply_to")
-            if file_path:
-                if not Path(file_path).is_file():
-                    return {"ok": False, "error": f"文件不存在：{file_path}"}
-                msg = await client.send_file(entity, file_path, caption=text or "", reply_to=reply_to)
-            elif text:
-                msg = await client.send_message(entity, text, reply_to=reply_to)
-            else:
-                return {"ok": False, "error": "text 或 file 至少填一个"}
-            return {"ok": True, "message": msg_dict(msg)}
+            if reply_to is not None:
+                try:
+                    reply_to = int(reply_to)
+                except (TypeError, ValueError):
+                    return {"ok": False, "error": "reply_to 无效"}
+            try:
+                if file_path:
+                    if not Path(file_path).is_file():
+                        return {"ok": False, "error": "文件不存在，请检查路径"}
+                    kwargs = {"caption": text or "", "reply_to": reply_to}
+                    if action.get("voice_note") is True:
+                        kwargs["voice_note"] = True
+                    msg = await client.send_file(entity, file_path, **kwargs)
+                elif text:
+                    msg = await client.send_message(entity, text, reply_to=reply_to)
+                else:
+                    return {"ok": False, "error": "text 或 file 至少填一个"}
+                return {"ok": True, "message": msg_dict(msg)}
+            except errors.FloodWaitError:
+                raise
+            except Exception:
+                return {"ok": False, "outcome": "unknown", "error": "发送结果未确认，请手动核实，不要重发"}
 
         if act == "edit":
             entity = await resolve_entity(client, action.get("chat"))
@@ -344,6 +397,40 @@ async def run_json(action):
             msgs = await client.forward_messages(to_entity, [int(x) for x in ids], from_entity)
             return {"ok": True, "messages": [msg_dict(m) for m in msgs]}
 
+        if act == "react":
+            entity = await resolve_entity(client, action.get("chat"))
+            message_id = int(action["message_id"])
+            emoji = str(action.get("emoji") or "").strip()
+            if not emoji:
+                return {"ok": False, "error": "缺少表情回应 emoji"}
+            try:
+                await client.send_reaction(entity, message_id, emoji)
+            except TypeError:
+                await client.send_reaction(entity, message_id, reaction=emoji)
+            return {"ok": True, "reacted": message_id, "emoji": emoji}
+
+        if act == "download":
+            entity = await resolve_entity(client, action.get("chat"))
+            message_id = int(action["message_id"])
+            msg = await client.get_messages(entity, ids=message_id)
+            if not msg or not getattr(msg, "media", None):
+                return {"ok": False, "error": "该消息没有可下载的附件"}
+            roots = [Path("/sdcard/Download/DSH-Go").resolve(), (CONFIG_DIR / "tg-downloads").resolve()]
+            if action.get("path"):
+                target = Path(str(action["path"])).expanduser().resolve()
+            else:
+                chat_key = hashlib.sha256(str(action.get("chat") or "").encode("utf-8")).hexdigest()[:12]
+                target = (CONFIG_DIR / "tg-downloads" / safe_account_name(account) / chat_key / str(message_id)).resolve()
+            if not any(target == root or root in target.parents for root in roots):
+                return {"ok": False, "error": "下载目录必须位于 /sdcard/Download/DSH-Go 或插件下载目录内"}
+            if target.exists() and target.is_file():
+                return {"ok": False, "error": "下载路径必须是一个目录"}
+            target.mkdir(mode=0o700, parents=True, exist_ok=True)
+            saved = await client.download_media(msg, file=str(target))
+            if not saved:
+                return {"ok": False, "error": "附件下载失败"}
+            return {"ok": True, "path": str(saved), "message_id": message_id}
+
         if act == "members":
             entity = await resolve_entity(client, action.get("chat"))
             limit = min(int(action.get("limit") or 50), 200)
@@ -351,6 +438,31 @@ async def run_json(action):
             async for p in client.iter_participants(entity, limit=limit):
                 users.append(user_dict(p))
             return {"ok": True, "members": users}
+
+        if act == "admins":
+            entity = await resolve_entity(client, action.get("chat"))
+            limit = min(int(action.get("limit") or 50), 200)
+            admins = []
+            try:
+                from telethon.tl.types import ChannelParticipantsAdmins
+
+                async for p in client.iter_participants(entity, filter=ChannelParticipantsAdmins, limit=limit):
+                    admins.append(user_dict(p))
+            except Exception:
+                admins = []
+                async for p in client.iter_participants(entity, limit=min(limit * 3, 200)):
+                    part = getattr(p, "participant", None)
+                    if getattr(part, "admin_rights", None) or getattr(part, "is_admin", False):
+                        admins.append(user_dict(p))
+                if not admins:
+                    async for p in client.iter_participants(entity, limit=min(limit, 50)):
+                        try:
+                            perm = await client.get_permissions(entity, p)
+                        except Exception:
+                            continue
+                        if getattr(perm, "is_admin", False) or getattr(perm, "is_creator", False):
+                            admins.append(user_dict(p))
+            return {"ok": True, "admins": admins[:limit]}
 
         if act == "chat_info":
             entity = await resolve_entity(client, action.get("chat"))
@@ -422,12 +534,9 @@ async def run_json(action):
 
         return {"ok": False, "error": f"未知 action：{act}"}
     except errors.FloodWaitError as exc:
-        return {"ok": False, "error": f"Telegram 限流，需等待 {exc.seconds} 秒"}
+        return {"ok": False, "error": f"Telegram 限流，需等待 {exc.seconds} 秒", "retry_after": exc.seconds}
     except Exception as exc:
-        message = f"{type(exc).__name__}: {exc}"
-        if api is not None:
-            message = message.replace(str(api[1]), "***")
-        return {"ok": False, "error": message}
+        return {"ok": False, "error": f"Telegram API 请求失败（{type(exc).__name__}）"}
     finally:
         if client is not None:
             try:
@@ -439,6 +548,7 @@ async def run_json(action):
 
 
 def main():
+    os.umask(0o077)
     argv = sys.argv[1:]
     if not argv:
         print("用法: telegram_api.py configure | login [phone|qr] | status")

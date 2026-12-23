@@ -2,42 +2,27 @@
 // Reads one JSON object from stdin and writes one JSON object to stdout.
 
 import fs from 'node:fs'
-import { createRequire } from 'node:module'
+import path from 'node:path'
+import { loadChromium, BASE } from './runtime.mjs'
+import { HOME_URL, parseChat, performChat } from './chat.mjs'
 
-let chromium
-try {
-  ({ chromium } = createRequire('/root/.config/ksu-adb-control/tg-web-browser/package.json')('playwright'))
-} catch {
-  ({ chromium } = createRequire(import.meta.url)('playwright'))
-}
-
-const ACCOUNTS_DIR = '/root/.config/ksu-adb-control/tg-web-accounts'
-const LEGACY_PROFILE_DIR = '/root/.config/ksu-adb-control/tg-web-profile'
-const HOME_URL = 'https://web.telegram.org/a/'
+const ACCOUNTS_DIR = path.join(BASE, 'tg-web-accounts')
+const LEGACY_PROFILE_DIR = path.join(BASE, 'tg-web-profile')
 const SCREENSHOT_DIR = '/sdcard/Download/DSH-Go'
 
 function normalizeAccount(value) {
-  const account = String(value || 'main').trim() || 'main'
+  const account = String(value ?? '').trim()
   if (!/^[\p{L}\p{N}_-]{1,40}$/u.test(account)) throw new Error('账号名只能使用文字、数字、下划线和短横线，最长 40 个字符')
   return account
 }
 
-function activeAccountFromMap() {
-  try {
-    const data = JSON.parse(fs.readFileSync('/root/.config/ksu-adb-control/tg-web-accounts.json', 'utf8'))
-    return data.activeAccount || data.lastAccount || 'main'
-  } catch {
-    return 'main'
-  }
-}
-
 function profileDirFor(account) {
-  fs.mkdirSync(ACCOUNTS_DIR, { recursive: true })
-  const dir = `${ACCOUNTS_DIR}/${account}`
+  fs.mkdirSync(ACCOUNTS_DIR, { recursive: true, mode: 0o700 })
+  const dir = path.join(ACCOUNTS_DIR, account)
   if (account === 'main' && !fs.existsSync(dir) && fs.existsSync(LEGACY_PROFILE_DIR)) {
     fs.cpSync(LEGACY_PROFILE_DIR, dir, { recursive: true })
   }
-  fs.mkdirSync(dir, { recursive: true })
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
   return dir
 }
 
@@ -45,19 +30,29 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms))
 }
 
-async function openContext(account) {
-  const profileDir = profileDirFor(account)
-  fs.mkdirSync(SCREENSHOT_DIR, { recursive: true })
+export async function withPage(chromium, profileDir, initialHash, operate) {
   const context = await chromium.launchPersistentContext(profileDir, {
     headless: true,
     args: ['--no-sandbox', '--disable-dev-shm-usage'],
     viewport: { width: 1280, height: 900 },
     locale: 'en-US',
   })
-  const page = context.pages()[0] || await context.newPage()
-  await page.goto(HOME_URL, { waitUntil: 'domcontentloaded', timeout: 60000 })
-  await sleep(3000)
-  return { context, page }
+  try {
+    const page = context.pages()[0] || await context.newPage()
+    await page.goto(`${HOME_URL}${initialHash}`, { waitUntil: 'domcontentloaded', timeout: 60000 })
+    await waitForAppReady(page)
+    if (!page.url().startsWith(HOME_URL)) throw new Error('当前页面不是 Telegram Web')
+    return await operate(page)
+  } finally {
+    await context.close().catch(() => {})
+  }
+}
+
+async function waitForAppReady(page, timeout = 8000) {
+  try {
+    await page.waitForSelector('#telegram-search-input, #auth-phone-number-form, .qr-container, #auth-code-form, #auth-password-form', { timeout, state: 'attached' })
+  } catch { /* fall through; caller checks state */ }
+  await sleep(250)
 }
 
 async function loggedIn(page) {
@@ -74,54 +69,26 @@ async function requireLoggedIn(page) {
   }
 }
 
-async function bodyText(page, limit = 12000) {
-  return (await page.locator('body').innerText()).slice(0, limit)
-}
-
-async function navigateChat(page, chat) {
-  const value = String(chat || '').trim()
-  if (value === '') throw new Error('chat 不能为空')
-  let hash
-  if (value.startsWith('@')) hash = `#@${value.slice(1)}`
-  else if (/^-?\d+$/.test(value)) hash = `#${value}`
-  else if (value.startsWith('https://web.telegram.org/a/')) {
-    await page.goto(value, { waitUntil: 'domcontentloaded', timeout: 60000 })
-    await sleep(2500)
-    return
-  } else hash = `#@${value}`
-  await page.goto(`${HOME_URL}${hash}`, { waitUntil: 'domcontentloaded', timeout: 60000 })
-  await sleep(3000)
-
-  // If direct hash did not open a chat, fall back to search.
-  const composer = page.locator('#editable-message-text, div[contenteditable="true"]').last()
-  if ((await composer.count()) === 0) {
-    const search = page.locator('#telegram-search-input').first()
-    if ((await search.count()) > 0) {
-      await search.click()
-      await search.fill(value.replace(/^@/, ''))
-      await sleep(2000)
-      const result = page.getByText(value.replace(/^@/, ''), { exact: false }).first()
-      if ((await result.count()) > 0) {
-        await result.click()
-        await sleep(2000)
-      }
-    }
-  }
+async function guardComposer(target) {
+  if (await target.count() !== 1) throw new Error('请指定唯一的操作目标')
+  const composing = await target.evaluate(el => !!el.closest('.Composer, #message-compose, #editable-message-text, button.send.main-button, button[aria-label="Send Message"]'))
+  if (composing) throw new Error('请使用 send 并指定 chat，避免误发消息')
 }
 
 async function run(action) {
-  const account = normalizeAccount(action.account || activeAccountFromMap())
-  const { context, page } = await openContext(account)
-  try {
+  const account = normalizeAccount(action.account)
+  const initialHash = ['send', 'read'].includes(action.action) ? parseChat(action.chat).hash : ''
+  const chromium = loadChromium()
+  return withPage(chromium, profileDirFor(account), initialHash, async page => {
     switch (action.action) {
       case 'status': {
         const ok = await loggedIn(page)
         let profileName = ''
         if (ok) {
           try {
-            const nameLoc = page.locator('.account-menu-item .fullName, .account-menu-item .title').first()
-            await nameLoc.waitFor({ state: 'attached', timeout: 5000 }).catch(() => {})
-            profileName = (await nameLoc.innerText({ timeout: 1500 })).trim()
+            const nameLoc = page.locator('.account-menu-item').first()
+            await nameLoc.waitFor({ state: 'attached', timeout: 10000 }).catch(() => {})
+            if (await nameLoc.count()) profileName = (await nameLoc.innerText({ timeout: 1500 })).trim()
           } catch {
             profileName = ''
           }
@@ -131,97 +98,81 @@ async function run(action) {
           logged_in: ok,
           account,
           profile_name: profileName,
-          url: page.url(),
-          title: await page.title(),
-          text: (await bodyText(page, 1200)),
         }
       }
-      case 'read': {
+      case 'read':
+      case 'send': {
         await requireLoggedIn(page)
-        if (action.chat) await navigateChat(page, action.chat)
-        return { ok: true, action: 'read', url: page.url(), text: await bodyText(page, Number(action.limit) || 12000) }
+        return performChat(page, action)
       }
       case 'goto': {
         await requireLoggedIn(page)
         const url = String(action.url || '')
-        if (!url.startsWith('https://web.telegram.org/a/')) throw new Error('只允许打开 https://web.telegram.org/a/ 下的地址')
+        if (!url.startsWith(HOME_URL) || !new URL(url).href.startsWith(HOME_URL)) throw new Error('只允许打开 https://web.telegram.org/a/ 下的地址')
         await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 60000 })
-        await sleep(2500)
-        return { ok: true, action: 'goto', url: page.url(), text: await bodyText(page) }
-      }
-      case 'send': {
-        await requireLoggedIn(page)
-        const text = String(action.text || '')
-        if (text === '') throw new Error('text 不能为空')
-        await navigateChat(page, action.chat)
-        const composer = page.locator('#editable-message-text, div[contenteditable="true"]').last()
-        if ((await composer.count()) === 0) throw new Error('没有找到消息输入框，可能没有打开聊天')
-        await composer.click()
-        await page.keyboard.insertText(text)
-        await sleep(300)
-        await page.keyboard.press('Enter')
-        await sleep(1500)
-        return { ok: true, action: 'send', chat: action.chat, text: await bodyText(page, 3000) }
+        await waitForAppReady(page)
+        return { ok: true, action: 'goto' }
       }
       case 'click': {
         await requireLoggedIn(page)
         let target = null
-        if (action.selector) target = page.locator(String(action.selector)).first()
-        else if (action.text) target = page.getByText(String(action.text), { exact: action.exact === true }).first()
+        if (action.selector) target = page.locator(String(action.selector))
+        else if (action.text) target = page.getByText(String(action.text), { exact: action.exact === true })
         else throw new Error('click 需要 selector 或 text')
-        if ((await target.count()) === 0) throw new Error('没有找到要点击的元素')
+        await guardComposer(target)
         await target.click({ timeout: 10000 })
-        await sleep(1500)
-        return { ok: true, action: 'click', url: page.url(), text: await bodyText(page) }
+        await sleep(400)
+        return { ok: true, action: 'click' }
       }
       case 'type': {
         await requireLoggedIn(page)
         let target = null
-        if (action.selector) target = page.locator(String(action.selector)).first()
-        else if (action.placeholder) target = page.getByPlaceholder(String(action.placeholder)).first()
+        if (action.selector) target = page.locator(String(action.selector))
+        else if (action.placeholder) target = page.getByPlaceholder(String(action.placeholder))
         else throw new Error('type 需要 selector 或 placeholder')
-        if ((await target.count()) === 0) throw new Error('没有找到输入框')
+        await guardComposer(target)
         const text = String(action.text || '')
         if (action.replace === true) await target.fill(text)
-        else await target.type(text)
-        if (action.submit === true) await page.keyboard.press('Enter')
-        await sleep(1200)
-        return { ok: true, action: 'type', url: page.url(), text: await bodyText(page) }
+        else await target.pressSequentially(text)
+        if (action.submit === true) await target.press('Enter')
+        await sleep(300)
+        return { ok: true, action: 'type' }
       }
       case 'press': {
         await requireLoggedIn(page)
+        await guardComposer(page.locator(':focus'))
         await page.keyboard.press(String(action.key || 'Enter'))
-        await sleep(1000)
-        return { ok: true, action: 'press', text: await bodyText(page) }
+        await sleep(300)
+        return { ok: true, action: 'press' }
       }
       case 'screenshot': {
         await requireLoggedIn(page)
-        const file = String(action.path || `${SCREENSHOT_DIR}/tg-web-screenshot.png`)
-        const full = file.startsWith('/') ? file : `${SCREENSHOT_DIR}/${file}`
+        const file = String(action.path || 'tg-web-screenshot.png')
+        const full = path.resolve(file.startsWith('/') ? file : `${SCREENSHOT_DIR}/${file}`)
+        const allowedRoot = path.resolve(SCREENSHOT_DIR)
+        if (full !== allowedRoot && !full.startsWith(`${allowedRoot}${path.sep}`)) {
+          throw new Error(`截图只能保存到 ${SCREENSHOT_DIR} 目录内`)
+        }
+        fs.mkdirSync(path.dirname(full), { recursive: true })
         await page.screenshot({ path: full, fullPage: false })
         return { ok: true, action: 'screenshot', path: full }
       }
       default:
         return { ok: false, error: `未知 action：${action.action}` }
     }
-  } finally {
-    await context.close().catch(() => {})
+  })
+}
+
+if (import.meta.main) {
+  process.stdin.setEncoding('utf8')
+  let input = ''
+  for await (const chunk of process.stdin) input += chunk
+  try {
+    console.log(JSON.stringify(await run(JSON.parse(input || '{}'))))
+  } catch (error) {
+    // Playwright call logs and JSON errors can include page snippets or inputs.
+    const message = String(error?.message || '')
+    const safe = /^[\p{Script=Han}]/u.test(message) || message.startsWith('Telegram Web ')
+    console.log(JSON.stringify({ ok: false, error: safe ? message.split('\n')[0].slice(0, 180) : 'Telegram 网页操作失败，请检查登录状态和运行依赖' }))
   }
-}
-
-let input = ''
-for await (const chunk of process.stdin) input += chunk
-let parsed
-try {
-  parsed = JSON.parse(input || '{}')
-} catch (error) {
-  console.log(JSON.stringify({ ok: false, error: `JSON 解析失败：${error.message}` }))
-  process.exit(0)
-}
-
-try {
-  const result = await run(parsed)
-  console.log(JSON.stringify(result))
-} catch (error) {
-  console.log(JSON.stringify({ ok: false, error: String(error?.message || error) }))
 }
