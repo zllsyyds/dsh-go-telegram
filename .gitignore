@@ -27,3 +27,11 @@ tg-downloads/
 tg-deps/
 tg-web-browser/
 .venv/
+
+# 旧版 API 凭据、聊天导出与手动复制到项目目录的备份
+telegram_api.json
+tg-exports/
+telegram-backup-*.json
+.npmrc
+.env
+.env.local

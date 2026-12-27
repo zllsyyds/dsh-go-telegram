@@ -160,6 +160,10 @@ API 和机器人发送本地文件时，源文件必须位于 `/sdcard/Download/
 - 详细日志导出：面板「导出详细日志」按钮，文件写入 `/sdcard/Download/DSH-Go/telegram-detailed-log-<时间>.jsonl`
 - 依赖下载源：`tg-deps-mirrors.json`（只保存自定义覆盖；留空项自动使用上述内置源）
 
+## 开发与打包隐私
+
+请把账号数据和导出目录放在仓库外。旧版 `telegram_api.json`、`tg-exports/` 和本地备份已列入 Git 忽略规则。提交前可运行 `node --test tests/privacy.test.mjs` 检查忽略规则和 npm 打包清单。发布者和维护者邮箱由 npm 账号管理，发布前请确认该地址可以公开。
+
 ## 说明
 
 - 本地登录页使用自签名 HTTPS 证书，请核对是本次面板打开的 `https://127.0.0.1` 页面。不要在外部网页提交登录资料。
