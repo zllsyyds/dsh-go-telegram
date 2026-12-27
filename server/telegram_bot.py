@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 zllsyyds
+# SPDX-License-Identifier: GPL-3.0-only
 """Telegram Bot API helper for dsh-go-telegram."""
 import http.client
 import json

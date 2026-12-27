@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 zllsyyds
+// SPDX-License-Identifier: GPL-3.0-only
 // Offline migrations. Each test uses a private source and a different destination.
 import { test, after } from 'node:test'
 import assert from 'node:assert/strict'

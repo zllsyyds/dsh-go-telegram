@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 zllsyyds
+# SPDX-License-Identifier: GPL-3.0-only
 name: Verify published package
 on:
   release:

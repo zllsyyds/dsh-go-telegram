@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 zllsyyds
+# SPDX-License-Identifier: GPL-3.0-only
 """One short-lived loopback HTTPS service per Telegram API / Bot login attempt."""
 import asyncio
 import hmac

@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 zllsyyds
+# SPDX-License-Identifier: GPL-3.0-only
 """Offline tests for Telegram Bot helper features.
 
 All network access is replaced with mocked ``urllib.request.urlopen`` responses.

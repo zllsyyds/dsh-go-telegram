@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 zllsyyds
+# SPDX-License-Identifier: GPL-3.0-only
 name: 问题反馈 / Bug report
 description: 报告可以复现的问题，安全问题请先读 SECURITY.md
 body:

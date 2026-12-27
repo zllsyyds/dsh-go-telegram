@@ -185,11 +185,12 @@ npm ci --ignore-scripts --no-audit --no-fund
 node --test tests/*.test.mjs
 python3 -m unittest discover -s tests -v
 python3 scripts/verify_release.py
+python3 scripts/check_licenses.py
 ```
 
-发布前用 `python3 scripts/verify_release.py --source` 对照当前源码和打包内容。发布后 CI 会用 `--online` 核对 GitHub 附件、npm 包、完整性字段和仓库归档。
+只有在新版本完成归档后，才用 `python3 scripts/verify_release.py --source` 对照当前源码和打包内容。发布后 CI 会用 `--online` 核对 GitHub 附件、npm 包、完整性字段和仓库归档。
 
-测试使用临时目录和模拟数据。本机登录测试会短暂监听 `127.0.0.1`，无需 Telegram 账号、Bot Token 或实际发消息。打包测试只读取 `npm pack --dry-run` 的文件清单。
+测试使用临时目录和模拟数据。本机登录测试会短暂监听 `127.0.0.1`，无需 Telegram 账号、Bot Token 或实际发消息。隐私测试检查 npm 文件清单。许可检查还会在临时目录试打包并逐个核对文件，不替换 dist 中的发布包。
 
 请把账号数据和导出目录放在仓库外。旧版 `telegram_api.json`、`tg-exports/`、本地备份和详细日志已列入 Git 忽略规则。发布者和维护者邮箱由 npm 账号管理，发布前请确认该地址可以公开。
 
@@ -209,9 +210,7 @@ python3 scripts/verify_release.py
 
 ## 许可证
 
-GPL-3.0-only
-
-本项目采用 GNU General Public License v3.0（仅限第 3 版）。完整条款见 [LICENSE](LICENSE)。
+Copyright (c) 2026 zllsyyds。1.7.0 起采用 [GPL-3.0-only](LICENSE)，1.6.1 及以前的版本保留 MIT 授权。详见[版权与变更记录](COPYRIGHT.md)和[第三方来源](THIRD_PARTY_NOTICES.md)。
 
 
 ## 运行依赖

@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 zllsyyds
+# SPDX-License-Identifier: GPL-3.0-only
 """Offline unit tests for the Telethon API actions in telegram_api.py.
 
 Only temporary directories, synthetic identities, a fake Telethon module and a

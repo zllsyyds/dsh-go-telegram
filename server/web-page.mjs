@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 zllsyyds
+// SPDX-License-Identifier: GPL-3.0-only
 import fs from 'node:fs'
 const css = fs.readFileSync(new URL('login.css',import.meta.url),'utf8')
 // The page is only served when the request carries the instance token, and the

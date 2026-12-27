@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 zllsyyds
+// SPDX-License-Identifier: GPL-3.0-only
 // 使用虚构路径验证 Git 忽略规则和 npm 包清单，无需任何账号或令牌。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';

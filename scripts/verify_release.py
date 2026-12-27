@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 zllsyyds
+# SPDX-License-Identifier: GPL-3.0-only
 """Validate the release history locally. Never install or execute code from archives."""
 import argparse
 import base64
@@ -22,16 +24,42 @@ def require(ok, message):
         raise SystemExit(message)
 
 
+# Reviewed copies from the last MIT release and the first GPL release.
+LICENSE_SHA256 = {
+    "MIT": "cffa6e1b746067486454b20020825e921d4d85227db4633acccc30330f634b5e",
+    "GPL-3.0-only": "3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986",
+}
+
+
+def verify_license(pkg, body):
+    version = pkg["version"]
+    expected = "MIT" if tuple(map(int, version.split("."))) < (1, 7, 0) else "GPL-3.0-only"
+    require(pkg.get("license") == expected, f"{version}: expected {expected}")
+    require(hashlib.sha256(body).hexdigest() == LICENSE_SHA256[expected],
+            f"{version}: invalid {expected} license text")
+
+
 def verify_archive(path):
     checksum = path.with_name(path.name + ".sha256").read_text().split()
     digest = hashlib.sha256(path.read_bytes()).hexdigest()
     require(checksum == [digest, path.name], f"{path.name}: SHA-256 mismatch")
     if path.suffix == ".zip":
         with zipfile.ZipFile(path) as archive:
+            for name in ("package.json", "LICENSE"):
+                require(archive.namelist().count(f"{NAME}/{name}") == 1, f"{path}: invalid {name}")
             pkg = json.loads(archive.read(f"{NAME}/package.json"))
+            verify_license(pkg, archive.read(f"{NAME}/LICENSE"))
     else:
         with tarfile.open(path, "r:gz") as archive:
+            for name in ("package/package.json", "package/LICENSE"):
+                require(archive.getnames().count(name) == 1 and archive.getmember(name).isfile(),
+                        f"{path}: invalid {name}")
             pkg = json.load(archive.extractfile("package/package.json"))
+            verify_license(pkg, archive.extractfile("package/LICENSE").read())
+            if tuple(map(int, pkg["version"].split("."))) > (1, 7, 2):
+                for name in ("package/COPYRIGHT.md", "package/THIRD_PARTY_NOTICES.md"):
+                    require(archive.getnames().count(name) == 1 and archive.getmember(name).isfile()
+                            and archive.getmember(name).size > 0, f"{path}: invalid {name}")
     require(pkg["name"] == NAME and path.stem == f'{NAME}-{pkg["version"]}',
             f"{path.name}: inconsistent package identity")
     return pkg["version"]
@@ -97,6 +125,13 @@ def main():
     archives = sorted(f for f in DIST.iterdir() if f.suffix in (".zip", ".tgz"))
     require({p.name + ".sha256" for p in archives} == {p.name for p in DIST.glob("*.sha256")},
             "Missing or orphaned checksums")
+    # A deleted tarball and its deleted sidecar must not silently shrink the audit.
+    baseline = (ROOT / "docs/license-history.sha256").read_text().splitlines()
+    checksums = {(p.name, p.read_text().strip()) for p in DIST.glob("*.sha256")}
+    require(len(set(baseline)) == 34, "Expected the 34 releases reviewed through 1.7.2")
+    for line in baseline:
+        _, filename = line.split()
+        require((filename + ".sha256", line) in checksums, f"Historical archive changed: {filename}")
     versions = {verify_archive(p) for p in archives}
     require(len(versions) == len(archives) and version in versions, "Missing or duplicate version")
     require(max(versions, key=lambda v: tuple(map(int, v.split(".")))) == version,

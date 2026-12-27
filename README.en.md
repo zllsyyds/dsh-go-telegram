@@ -37,6 +37,6 @@ Legacy API accounts using a shared `telegram_api.json` now carry the required pa
 
 ## Development
 
-Run `npm ci --ignore-scripts`, `node --test tests/*.test.mjs`, `python3 -m unittest discover -s tests` and `python3 scripts/verify_release.py`. The tests use local fixtures. Add `--source` after packing a release and `--online` after publishing to compare the GitHub and npm artifacts. Never commit real account data or backups.
+Run `npm ci --ignore-scripts`, `node --test tests/*.test.mjs`, `python3 -m unittest discover -s tests` and `python3 scripts/verify_release.py`. Run `python3 scripts/check_licenses.py` to check SPDX headers, third-party notices and a temporary npm pack. This leaves existing archives intact. Add `--source` after packing a release and `--online` after publishing to compare the GitHub and npm artifacts. Never commit real account data or backups.
 
-Licensed under [GPL-3.0-only](LICENSE).
+Copyright (c) 2026 zllsyyds. Licensed under [GPL-3.0-only](LICENSE) since 1.7.0. Earlier releases through 1.6.1 remain under MIT. See [copyright and history](COPYRIGHT.md) and [third-party notices](THIRD_PARTY_NOTICES.md).

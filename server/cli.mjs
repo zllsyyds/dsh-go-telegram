@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 zllsyyds
+// SPDX-License-Identifier: GPL-3.0-only
 // JSON CLI for the Telegram Web browser plugin.
 // Reads one JSON object from stdin and writes one JSON object to stdout.
 

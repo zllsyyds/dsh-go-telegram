@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 zllsyyds
+// SPDX-License-Identifier: GPL-3.0-only
 // Local Telegram Web login helper for DSH Go.
 // Serves a small localhost page; drives the official Telegram Web client in
 // headless Chromium. No user api_id/api_hash is required.

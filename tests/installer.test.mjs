@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 zllsyyds
+// SPDX-License-Identifier: GPL-3.0-only
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync, fork } from 'node:child_process'

@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 zllsyyds
+// SPDX-License-Identifier: GPL-3.0-only
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { HOME_URL, parseChat, performChat } from '../server/chat.mjs'

@@ -1,3 +1,5 @@
+/* SPDX-FileCopyrightText: 2026 zllsyyds */
+/* SPDX-License-Identifier: GPL-3.0-only */
 :root{color-scheme:light dark;--bg:#F4F8FB;--ink:#172B3A;--blue:#086AA8;--muted:#506779;--line:#BACBD7;--field:#fff;--ok:#13724C;--err:#B42332;--on:#fff}
 @media(prefers-color-scheme:dark){:root{--bg:#101D28;--ink:#ECF5FA;--blue:#82CAFF;--muted:#B1C7D7;--line:#506779;--field:#182C3B;--ok:#71DFB2;--err:#FF9AA4;--on:#082134}}
 *{box-sizing:border-box}

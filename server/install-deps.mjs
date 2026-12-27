@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 zllsyyds
+// SPDX-License-Identifier: GPL-3.0-only
 // Scoped, user-confirmed dependency jobs. Never modify legacy or shared runtimes.
 import fs from 'node:fs'
 import path from 'node:path'

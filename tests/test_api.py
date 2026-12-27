@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 zllsyyds
+# SPDX-License-Identifier: GPL-3.0-only
 """Offline only: synthetic identities, mock transports and isolated storage."""
 import asyncio
 import importlib

@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 zllsyyds
+# SPDX-License-Identifier: GPL-3.0-only
 name: Tests
 
 on:
@@ -25,6 +27,8 @@ jobs:
         with:
           python-version: '3.12'
       - run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Verify source notices and inspect a temporary npm pack
+        run: python3 scripts/check_licenses.py
       - name: Test all Node.js files, including Git and npm privacy checks
         shell: bash
         run: |
@@ -55,7 +59,7 @@ jobs:
               raise SystemExit('Python tests failed, were skipped, or fewer than 69 ran')
 
   archives:
-    name: Versions and archive checksums
+    name: Versions, archive licenses and checksums
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

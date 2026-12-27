@@ -1,3 +1,5 @@
+// SPDX-FileCopyrightText: 2026 zllsyyds
+// SPDX-License-Identifier: GPL-3.0-only
 import { setTimeout as delay } from 'node:timers/promises'
 
 export const HOME_URL = 'https://web.telegram.org/a/'
