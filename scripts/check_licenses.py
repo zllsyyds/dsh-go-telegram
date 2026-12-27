@@ -3,6 +3,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Check the working tree and a disposable package without replacing a release."""
 import json
+import re
 from pathlib import Path
 import subprocess
 import tempfile
@@ -44,9 +45,25 @@ def main():
                "python-qrcode", "MIT", "microsoft/playwright", "core.telegram.org")
     check_docs("server/install-deps.mjs", "playwright:'1.66.1'")
     check_docs("THIRD_PARTY_NOTICES.md", "Playwright 1.66.1")
-    for dep in (ROOT / "server/requirements.txt").read_text().splitlines():
-        if dep.strip() and not dep.startswith("#"):
-            check_docs("THIRD_PARTY_NOTICES.md", dep)
+    # Keep version bounds in one place. Each dependency still needs a reviewed source and license.
+    approved = {"telethon": ("Telethon", "MIT"), "qrcode": ("qrcode", "BSD-3-Clause")}
+    rows = (ROOT / "THIRD_PARTY_NOTICES.md").read_text().splitlines()
+    check_docs("THIRD_PARTY_NOTICES.md", "(server/requirements.txt)", "LonamiWebs", "Lincoln Loop")
+    seen = set()
+    for line in (ROOT / "server/requirements.txt").read_text().splitlines():
+        dep = line.partition("#")[0].strip()
+        if not dep:
+            continue
+        match = re.fullmatch(r"([a-zA-Z0-9._-]+)>=[0-9.]+(?:,<[0-9.]+)?", dep)
+        require(match, f"Review requirement format: {dep}")
+        name = match[1].lower()
+        require(name in approved and name not in seen, f"Review dependency: {dep}")
+        seen.add(name)
+        project, license_id = approved[name]
+        hits = [row for row in rows if row.startswith(f"| {name} |")]
+        require(len(hits) == 1 and f"(https://pypi.org/project/{project}/)" in hits[0]
+                and f"[{license_id}](https://" in hits[0], f"Check attribution for {name}")
+    require(seen == set(approved), "Requirements and third-party notices disagree")
     require({"LICENSE", "COPYRIGHT.md", "THIRD_PARTY_NOTICES.md"} <= set(pkg["files"]),
             "Required licensing files missing from npm files list")
     with tempfile.TemporaryDirectory() as target:

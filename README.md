@@ -83,7 +83,7 @@
 - DSH Go（本机引擎或可运行 Node/Python 的主机）
 - Node.js 24+
 - 网页版需要 Playwright 及对应版本的 Chromium headless shell。
-- API 用户需要 Python 3、Telethon 和 qrcode；机器人仅需 Python 3 标准库。
+- 新装或修复 API 环境需要 Python 3.10 及以上、venv 和 pip，安装器会下载 Telethon 和 qrcode。已可用的环境不强制重装。机器人仅需 Python 3 标准库。
 - 本机 HTTPS 登录页需要 OpenSSL 生成自签名证书，不回退到明文 HTTP。
 - 面板会检查已有环境。若提示缺少依赖，点击「下载依赖」并确认。插件不会自动安装系统软件；系统库缺失时请自行检查主机环境。
 
@@ -95,11 +95,11 @@ dsh plugin --profile web add /path/to/dsh-go-telegram
 
 ### 从 Release 包安装
 
-从 [Releases](https://github.com/zllsyyds/dsh-go-telegram/releases) 下载 `dsh-go-telegram-1.7.2.tgz` 和对应的 `.sha256` 文件，解压后安装：
+从 [Releases](https://github.com/zllsyyds/dsh-go-telegram/releases) 下载 `dsh-go-telegram-1.7.3.tgz` 和对应的 `.sha256` 文件，解压后安装：
 
 ```sh
-sha256sum -c dsh-go-telegram-1.7.2.tgz.sha256
-tar -xzf dsh-go-telegram-1.7.2.tgz
+sha256sum -c dsh-go-telegram-1.7.3.tgz.sha256
+tar -xzf dsh-go-telegram-1.7.3.tgz
 dsh plugin --profile web add ./package
 ```
 

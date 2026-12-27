@@ -14,7 +14,7 @@ SPDX-License-Identifier: GPL-3.0-only
 
 [34 个原始发布包的 SHA-256 清单](https://github.com/zllsyyds/dsh-go-telegram/blob/main/docs/license-history.sha256) 固定了本次核对的历史范围。
 
-2026-12-27 补录版权和依赖来源。当前声明不追溯改变旧版的 MIT 授权，也没有给新版增加 MIT 选项。1.7.2 及以前的发布包保持原样。这份说明随以后的源码构建提供。
+2026-12-27 补录版权和依赖来源。当前声明不追溯改变旧版的 MIT 授权，也没有给新版增加 MIT 选项。1.7.2 及以前的发布包保持原样。从 1.7.3 起，npm 包和 GitHub 发布包一并提供 LICENSE、COPYRIGHT.md 和 THIRD_PARTY_NOTICES.md。
 
 ## Copyright and licensing history
 

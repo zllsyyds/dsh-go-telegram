@@ -59,6 +59,25 @@ function fixture(t){
   const run=(...args)=>execFileSync(process.execPath,[script,...args],{env,stdio:'pipe'})
   return {env,base,deps,run}
 }
+test('unsupported Python stops API setup before venv and leaves the current runtime intact',t=>{
+  const {base,deps,run}=fixture(t)
+  const dest=path.join(deps,'telegram-api-v1')
+  fs.mkdirSync(dest,{recursive:true})
+  fs.writeFileSync(path.join(dest,'.telegram-runtime'),'dsh-go-telegram/api/1')
+  fs.writeFileSync(path.join(base,'python3'),`#!/bin/sh
+case "$3" in
+  *sys.version_info*) exit 1 ;;
+esac
+if [ "$2" = venv ]; then echo venv > "$HOME/created"; fi
+exit 0
+`,{mode:0o700})
+  assert.throws(()=>run('api','repair'),{status:1})
+  const state=JSON.parse(fs.readFileSync(path.join(deps,'install-status.json')))
+  assert.match(state.error,/Python 3\.10/)
+  assert(!fs.existsSync(path.join(base,'created')))
+  assert(fs.existsSync(path.join(dest,'.telegram-runtime')))
+  assert(!fs.existsSync(path.join(deps,'install.lock')))
+})
 test('API-only install without npm, failed repair retains working files, scoped uninstall',t=>{
   const {base,deps,run}=fixture(t)
   const mock=path.join(base,'python3')
@@ -154,6 +173,7 @@ printf '%s\\n' 'const fs=require("fs");fs.appendFileSync(process.env.DSH_TG_MIRR
 
   const pyLog=path.join(base,'pip-log.txt')
   fs.writeFileSync(path.join(base,'python3'),`#!/bin/sh
+case "$3" in *sys.version_info*) exit 0 ;; esac
 if [ "$1" = "-m" ] && [ "$2" = "venv" ]; then
   /bin/mkdir -p "$3/bin"
   /bin/cp "$0" "$3/bin/python"
@@ -183,6 +203,7 @@ printf '%s\\n' 'const fs=require("fs");fs.appendFileSync(process.env.DSH_TG_MIRR
 
   const pipLog=path.join(base,'builtin-pip-log.txt')
   fs.writeFileSync(path.join(base,'python3'),`#!/bin/sh
+case "$3" in *sys.version_info*) exit 0 ;; esac
 if [ "$1" = "-m" ] && [ "$2" = "venv" ]; then
   /bin/mkdir -p "$3/bin"
   /bin/cp "$0" "$3/bin/python"

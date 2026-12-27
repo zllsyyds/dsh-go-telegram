@@ -35,7 +35,7 @@ jobs:
           node --test --test-reporter=tap tests/*.test.mjs | tee "$RUNNER_TEMP/node.tap"
           # Keep a floor, not a fixed total. New tests are picked up automatically.
           awk '/^# pass / {passed=$3} /^# (skipped|todo|cancelled) / {missed+=$3}
-               END {print passed " passed, " missed+0 " missed"; exit (passed+0 < 73 || missed != 0)}' "$RUNNER_TEMP/node.tap"
+               END {print passed " passed, " missed+0 " missed"; exit (passed+0 < 74 || missed != 0)}' "$RUNNER_TEMP/node.tap"
 
   python:
     name: Python / Login, API and Bot
@@ -57,6 +57,17 @@ jobs:
           result = unittest.TextTestRunner(verbosity=2).run(suite)
           if not result.wasSuccessful() or result.skipped or result.testsRun < 69:
               raise SystemExit('Python tests failed, were skipped, or fewer than 69 ran')
+
+      - name: Exercise the API dependencies without connecting to Telegram
+        run: |
+          python -m pip install --disable-pip-version-check -r server/requirements.txt
+          PYTHONPATH=server python - <<'PYTHON'
+          from telethon import TelegramClient
+          from telethon.errors import SessionPasswordNeededError
+          from telethon.tl.types import ChannelParticipantsAdmins
+          from telegram_api import print_qr
+          print_qr("https://example.invalid/qr-test")
+          PYTHON
 
   archives:
     name: Versions, archive licenses and checksums

@@ -121,6 +121,10 @@ async function build(kind,dir) {
     report({step:'verify',message:'验证浏览器',progress:94,bytes:0,speed:0})
     if(!(await checkWeb(dir)).web) throw Error('浏览器不可用')
   } else {
+    // Only new installations and repairs need the Python version required by qrcode 8.3.1.
+    report({step:'python-version',message:'检查 Python 版本',progress:8})
+    await run('python3',['-B','-c','import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)'],dir)
+    check()
     report({step:'python',message:'创建 Python 独立环境',progress:12})
     const venv=path.join(dir,'venv'), python=path.join(venv,'bin/python')
     await run('python3',['-m','venv',venv],dir)
@@ -173,7 +177,8 @@ try {fs.writeFileSync(lock,String(process.pid),{flag:'wx',mode:0o600})}
 catch(e) {if(e.code==='EEXIST')process.exit(2);throw e}
 try {await main()}
 catch {
-  const error=cancelled?'已取消下载':operation==='remove'?'移除未完成，请重新检查':`${status.message}失败，请检查网络、空间或运行环境`
+  const error=cancelled?'已取消下载':status.step==='python-version'?'无法使用 Python 3.10 或更高版本，请检查 python3 后重试':
+    operation==='remove'?'移除未完成，请重新检查':`${status.message}失败，请检查网络、空间或运行环境`
   report({state:cancelled?'cancelled':'error',step:'end',message:error,error,finishedAt:new Date().toISOString()})
   process.exitCode=1
 } finally {

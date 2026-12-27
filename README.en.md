@@ -13,12 +13,12 @@ These previews render the plugin’s panel data with sample accounts. The host c
 Use a DSH Go host with Node.js 24+, Python 3 and OpenSSL. Download both files from the same release, then run these commands in an empty directory.
 
 ```sh
-sha256sum -c dsh-go-telegram-1.7.2.tgz.sha256
-tar -xzf dsh-go-telegram-1.7.2.tgz
+sha256sum -c dsh-go-telegram-1.7.3.tgz.sha256
+tar -xzf dsh-go-telegram-1.7.3.tgz
 dsh plugin --profile web add ./package
 ```
 
-Open **Telegram 多账号** and install any missing dependencies from **运行依赖**. The installer asks before downloading. Web uses Playwright and Chromium. User API login uses Telethon and qrcode. Bots use the Python standard library. The login page runs on a local HTTPS server with a self-signed certificate.
+Open **Telegram 多账号** and install any missing dependencies from **运行依赖**. The installer asks before downloading. Web uses Playwright and Chromium. New and repaired user API environments require Python 3.10+ with venv and pip to install Telethon and qrcode. Working installations can be reused. Bots use the Python standard library. The login page runs on a local HTTPS server with a self-signed certificate.
 
 ## Accounts and permissions
 
