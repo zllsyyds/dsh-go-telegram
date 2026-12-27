@@ -83,7 +83,7 @@ test('mock browser job samples archive bytes, pauses, resumes and cleans up on c
   const {base,deps,env}=fixture(t)
   fs.writeFileSync(path.join(base,'npm'),`#!/bin/sh
 /bin/mkdir -p node_modules/playwright
-echo "require('fs').writeFileSync(process.env.TMPDIR+'/test.zip',Buffer.alloc(2048));console.log('42%');setTimeout(()=>process.exit(1),12000)" > node_modules/playwright/cli.js
+echo "const fs=require('fs');fs.writeFileSync(process.env.TMPDIR+'/test.zip',Buffer.alloc(2048));fs.mkdirSync(process.env.PLAYWRIGHT_BROWSERS_PATH+'/dl',{recursive:true});fs.writeFileSync(process.env.PLAYWRIGHT_BROWSERS_PATH+'/dl/test2.zip',Buffer.alloc(1024));console.log('42%');setTimeout(()=>process.exit(1),12000)" > node_modules/playwright/cli.js
 `,{mode:0o700})
   const task=fork(script,['web'],{env,silent:true})
   const exit=once(task,'exit')
@@ -96,10 +96,99 @@ echo "require('fs').writeFileSync(process.env.TMPDIR+'/test.zip',Buffer.alloc(20
     assert.fail('expected job state not observed')
   }
   try {
-    await wait(s=>s.bytes===2048 && s.progress>25)
+    await wait(s=>s.bytes===3072 && s.progress>25)
     task.send('pause');await wait(s=>s.paused)
     task.send('resume');await wait(s=>!s.paused)
   } finally {if(task.connected)task.send('cancel');await exit}
   await wait(s=>s.state==='cancelled')
   assert.deepEqual(fs.readdirSync(deps),['install-status.json'])
+})
+
+test('installer cancels when the parent IPC disconnects while running',async t=>{
+  const {base,deps,env}=fixture(t)
+  fs.writeFileSync(path.join(base,'npm'),'#!/bin/sh\n/bin/sleep 30\n',{mode:0o700})
+  const task=fork(script,['web'],{env,silent:true})
+  const exit=once(task,'exit')
+  async function wait(predicate){
+    for(let i=0;i<100;i++) {
+      const file=path.join(deps,'install-status.json')
+      if(fs.existsSync(file) && predicate(JSON.parse(fs.readFileSync(file))))return
+      await delay(40)
+    }
+    assert.fail('expected job state not observed')
+  }
+  try {
+    await wait(s=>s.state==='running' && s.step==='npm')
+    await delay(100)
+    task.disconnect()
+    let timer
+    try {
+      await Promise.race([exit,new Promise((_,reject)=>{timer=setTimeout(()=>reject(new Error('installer did not exit after disconnect')),5000)})])
+    } finally { clearTimeout(timer) }
+    await wait(s=>s.state==='cancelled')
+  } finally {
+    if(task.exitCode===null) task.kill('SIGKILL')
+  }
+    assert.deepEqual(fs.readdirSync(deps),['install-status.json'])
+})
+test('dependency installer applies configured download mirrors',async t=>{
+  const {base,deps,env}=fixture(t)
+  const log=path.join(base,'mirror-log.txt')
+  fs.writeFileSync(path.join(base,'tg-deps-mirrors.json'),JSON.stringify({
+    npmRegistry:'https://registry.npmmirror.com',
+    pipIndexUrl:'https://pypi.example/simple',
+    playwrightHost:'https://example.com/playwright',
+  },null,2),{mode:0o600})
+  fs.writeFileSync(path.join(base,'npm'),`#!/bin/sh
+echo "npm $*" >> "$DSH_TG_MIRROR_LOG"
+/bin/mkdir -p node_modules/playwright
+printf '%s\\n' 'const fs=require("fs");fs.appendFileSync(process.env.DSH_TG_MIRROR_LOG,"pw "+process.env.PLAYWRIGHT_DOWNLOAD_HOST+"\\n");process.exit(1)' > node_modules/playwright/cli.js
+`,{mode:0o700})
+  const webEnv={...env,DSH_TG_MIRROR_LOG:log}
+  try { execFileSync(process.execPath,[script,'web','install'],{env:webEnv,stdio:'pipe'}) } catch {}
+  const webLog=fs.readFileSync(log,'utf8')
+  assert.match(webLog,/npm install --no-audit --no-fund --ignore-scripts --registry=https:\/\/registry\.npmmirror\.com/)
+  assert.match(webLog,/pw https:\/\/example\.com\/playwright/)
+
+  const pyLog=path.join(base,'pip-log.txt')
+  fs.writeFileSync(path.join(base,'python3'),`#!/bin/sh
+if [ "$1" = "-m" ] && [ "$2" = "venv" ]; then
+  /bin/mkdir -p "$3/bin"
+  /bin/cp "$0" "$3/bin/python"
+else
+  echo "pip $*" >> "$DSH_TG_MIRROR_LOG"
+  exit 1
+fi
+`,{mode:0o700})
+  const apiEnv={...env,DSH_TG_MIRROR_LOG:pyLog}
+  try { execFileSync(process.execPath,[script,'api','install'],{env:apiEnv,stdio:'pipe'}) } catch {}
+  const pipLog=fs.readFileSync(pyLog,'utf8')
+  assert.match(pipLog,/pip -m pip install --disable-pip-version-check -i https:\/\/pypi\.example\/simple/)
+})
+
+test('dependency installer uses built-in mirrors when no custom mirrors are configured',async t=>{
+  const {base,env}=fixture(t)
+  const log=path.join(base,'builtin-mirror-log.txt')
+  fs.writeFileSync(path.join(base,'npm'),`#!/bin/sh
+echo "npm $*" >> "$DSH_TG_MIRROR_LOG"
+/bin/mkdir -p node_modules/playwright
+printf '%s\\n' 'const fs=require("fs");fs.appendFileSync(process.env.DSH_TG_MIRROR_LOG,"pw "+process.env.PLAYWRIGHT_DOWNLOAD_HOST+"\\n");process.exit(1)' > node_modules/playwright/cli.js
+`,{mode:0o700})
+  try { execFileSync(process.execPath,[script,'web','install'],{env:{...env,DSH_TG_MIRROR_LOG:log},stdio:'pipe'}) } catch {}
+  const webLog=fs.readFileSync(log,'utf8')
+  assert.match(webLog,/--registry=https:\/\/registry\.npmmirror\.com/)
+  assert.match(webLog,/pw https:\/\/npmmirror\.com\/mirrors\/playwright/)
+
+  const pipLog=path.join(base,'builtin-pip-log.txt')
+  fs.writeFileSync(path.join(base,'python3'),`#!/bin/sh
+if [ "$1" = "-m" ] && [ "$2" = "venv" ]; then
+  /bin/mkdir -p "$3/bin"
+  /bin/cp "$0" "$3/bin/python"
+else
+  echo "pip $*" >> "$DSH_TG_MIRROR_LOG"
+  exit 1
+fi
+`,{mode:0o700})
+  try { execFileSync(process.execPath,[script,'api','install'],{env:{...env,DSH_TG_MIRROR_LOG:pipLog},stdio:'pipe'}) } catch {}
+  assert.match(fs.readFileSync(pipLog,'utf8'),/-i https:\/\/pypi\.tuna\.tsinghua\.edu\.cn\/simple/)
 })

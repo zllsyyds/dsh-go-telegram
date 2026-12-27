@@ -13,6 +13,7 @@ import tempfile
 import threading
 import time
 import urllib.error
+from urllib.parse import parse_qs, urlsplit
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -31,10 +32,59 @@ KEY = BASE / "tg-web-key.pem"
 MAP_FILE = BASE / "tg-web-accounts.json"
 MAP_LOCK = BASE / "tg-web-accounts.json.lock"
 LOCK_TIMEOUT = 2.0
+LOCK_STALE_AFTER = 1.0
 
 
 class LoginError(Exception):
     """Only fixed, safe UI messages may be passed to this exception."""
+
+
+def _pid_alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except (PermissionError, OSError):
+        return True
+    return True
+
+
+def _lock_pid():
+    try:
+        return int((MAP_LOCK / "pid").read_text(encoding="ascii").strip())
+    except (OSError, ValueError):
+        return 0
+
+
+def stale_lock():
+    try:
+        if time.time() - MAP_LOCK.stat().st_mtime <= LOCK_STALE_AFTER:
+            return False
+    except OSError:
+        return False
+    pid = _lock_pid()
+    return pid <= 0 or not _pid_alive(pid)
+
+
+def reclaim_stale_lock():
+    try:
+        stat = MAP_LOCK.stat()
+        if time.time() - stat.st_mtime <= LOCK_STALE_AFTER:
+            return False
+        pid = _lock_pid()
+        if pid > 0 and _pid_alive(pid):
+            return False
+        # Re-check before removal: another process may have replaced the lock.
+        again = MAP_LOCK.stat()
+        if again.st_mtime_ns != stat.st_mtime_ns or _lock_pid() != pid:
+            return False
+        (MAP_LOCK / "pid").unlink(missing_ok=True)
+        MAP_LOCK.rmdir()
+        return True
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
 
 
 @contextmanager
@@ -43,16 +93,43 @@ def map_lock():
     while True:
         try:
             MAP_LOCK.mkdir(mode=0o700)
-            break
         except FileExistsError:
+            if stale_lock() and reclaim_stale_lock():
+                continue
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise LoginError("账号列表正在更新，请稍后重试")
             time.sleep(min(0.05, remaining))
+            continue
+        pid_file = MAP_LOCK / "pid"
+        try:
+            fd = os.open(pid_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, "w", encoding="ascii") as stream:
+                stream.write(str(os.getpid()))
+                stream.flush()
+                os.fsync(stream.fileno())
+        except Exception:
+            try:
+                pid_file.unlink(missing_ok=True)
+            except OSError:
+                pass
+            try:
+                MAP_LOCK.rmdir()
+            except OSError:
+                pass
+            raise
+        break
     try:
         yield
     finally:
-        MAP_LOCK.rmdir()
+        try:
+            (MAP_LOCK / "pid").unlink(missing_ok=True)
+        except OSError:
+            pass
+        try:
+            MAP_LOCK.rmdir()
+        except OSError:
+            pass
 
 
 def pending_map():
@@ -65,7 +142,8 @@ def pending_map():
     if (not isinstance(entry, dict) or data.get("pendingLogin") != ACCOUNT
             or data.get("enabled") is False or entry.get("backend", "api") != "api"
             or entry.get("instance", INSTANCE if ACCOUNT == "api-login" else None) != INSTANCE
-            or entry.get("logged_in") or not re.fullmatch(r"api-login|login-api-[0-9a-fA-F]+", ACCOUNT)):
+            or not entry.get("logging_in")
+            or not re.fullmatch(r"api-login|login-api-[0-9a-fA-F]+", ACCOUNT)):
         raise LoginError("登录已取消或过期，请从插件面板重新打开")
     return data
 
@@ -102,6 +180,7 @@ def persist(info, credentials, staged, cancelled):
         accounts = data["accounts"]
         name = unique_name(accounts, info["profile_name"])
         created = []
+        original = MAP_FILE.read_bytes() if MAP_FILE.exists() else None
         try:
             if info["backend"] == "bot":
                 BOT_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -132,6 +211,15 @@ def persist(info, credentials, staged, cancelled):
             if cancelled.is_set():
                 raise LoginError("登录已取消")
             write_json(MAP_FILE, data)
+            if cancelled.is_set():
+                try:
+                    if original is None:
+                        MAP_FILE.unlink(missing_ok=True)
+                    else:
+                        write_json(MAP_FILE, json.loads(original))
+                except OSError:
+                    pass
+                raise LoginError("登录已取消")
         except Exception:
             for path in reversed(created):
                 path.unlink(missing_ok=True)
@@ -223,7 +311,10 @@ class LoginFlow:
             return {"backend": "api", "user_id": me.id, "username": username,
                     "profile_name": display or username or f"id{me.id}"}
         finally:
-            await client.disconnect()
+            try:
+                await client.disconnect()
+            except Exception:
+                pass
 
     async def timed_step(self, action, data):
         return await asyncio.wait_for(self.api_step(action, data), timeout=60)
@@ -310,8 +401,9 @@ class LoginFlow:
         return self.state()
 
 
-def html_page():
+def html_page(instance=""):
     css = (SCRIPT_DIR / "login.css").read_text(encoding="utf-8")
+    token = json.dumps(str(instance or "")).replace("<", "\\u003c")
     return """<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>Telegram 多账号登录</title><style>__CSS__
@@ -342,6 +434,7 @@ def html_page():
 <p id="notice" class="muted">凭据仅保存在本机。请勿将验证码、密码或 Token 发到聊天中。</p>
 </main><script>
 const el = id => document.getElementById(id);
+const TOKEN = __TOKEN__;
 const forms = ['phone','bot','code','2fa','save'];
 let state, busy = false;
 function render(s) {
@@ -376,7 +469,7 @@ async function request(data) {
   el('status').textContent = '正在处理，请稍候…';
   try {
     const response = data ? await fetch('/api/action',{method:'POST',headers:{'Content-Type':'application/json',
-      'x-tg-instance':state.instance},body:JSON.stringify(data)}) : await fetch('/api/state');
+      'x-tg-instance':TOKEN},body:JSON.stringify(data)}) : await fetch('/api/state',{headers:{'x-tg-instance':TOKEN}});
     if (!response.ok) throw Error();
     state = await response.json();
   } catch {
@@ -396,7 +489,9 @@ const payload = {
 for (const id of forms) el(id).onsubmit = event => {event.preventDefault();request(payload[id]());};
 el('reset').onclick = () => request({action:'reset'});
 request();
-</script></body></html>""".replace("__CSS__", css)
+// Keep the short-lived service alive while this page is open, without touching forms.
+setInterval(() => { if (!busy) fetch('/api/state',{headers:{'x-tg-instance':TOKEN}}).catch(()=>{}); }, 30000);
+</script></body></html>""".replace("__CSS__", css).replace("__TOKEN__", token)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -423,9 +518,18 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if not self.local():
             return self.reply({}, 403)
-        if self.path == "/":
-            return self.reply(html_page())
-        if self.path == "/api/state":
+        url = urlsplit(self.path)
+        if url.path == "/":
+            token = (parse_qs(url.query).get("token") or [""])[0]
+            if not hmac.compare_digest(token.encode(), INSTANCE.encode()):
+                return self.reply({}, 403)
+            self.server.flow.last_action = time.monotonic()
+            return self.reply(html_page(INSTANCE))
+        if url.path == "/api/state":
+            key = self.headers.get("x-tg-instance", "").encode()
+            if not hmac.compare_digest(key, INSTANCE.encode()):
+                return self.reply({}, 403)
+            self.server.flow.last_action = time.monotonic()
             return self.reply(self.server.flow.state())
         self.reply({}, 404)
 

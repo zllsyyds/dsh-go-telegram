@@ -3,6 +3,7 @@
 
 import fs from 'node:fs'
 import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { loadChromium, BASE } from './runtime.mjs'
 import { HOME_URL, parseChat, performChat } from './chat.mjs'
 
@@ -12,7 +13,8 @@ const SCREENSHOT_DIR = '/sdcard/Download/DSH-Go'
 
 function normalizeAccount(value) {
   const account = String(value ?? '').trim()
-  if (!/^[\p{L}\p{N}_-]{1,40}$/u.test(account)) throw new Error('账号名只能使用文字、数字、下划线和短横线，最长 40 个字符')
+  // Same rule as lib/accounts.mjs: no object prototype keys such as __proto__ or constructor.
+  if (!/^[\p{L}\p{N}_-]{1,40}$/u.test(account) || Object.hasOwn(Object.prototype, account)) throw new Error('账号名只能使用文字、数字、下划线和短横线，最长 40 个字符')
   return account
 }
 
@@ -69,10 +71,43 @@ async function requireLoggedIn(page) {
   }
 }
 
-async function guardComposer(target) {
+async function guardComposer(target, allowComposer = false) {
   if (await target.count() !== 1) throw new Error('请指定唯一的操作目标')
   const composing = await target.evaluate(el => !!el.closest('.Composer, #message-compose, #editable-message-text, button.send.main-button, button[aria-label="Send Message"]'))
-  if (composing) throw new Error('请使用 send 并指定 chat，避免误发消息')
+  if (composing && !allowComposer) throw new Error('请使用 send 并指定 chat，避免误发消息')
+}
+
+export function manualSendDetected(before, after) {
+  if (!before || !after || !before.chatId || !after.chatId || before.chatId !== after.chatId) return false
+  if (after.lastId && after.lastId !== before.lastId) return true
+  return !before.lastId && after.count > before.count
+}
+
+async function ownMessageFingerprint(page) {
+  return page.evaluate(() => {
+    const middle = document.querySelector('#MiddleColumn')
+    const list = middle?.querySelector('.MessageList')
+    if (!middle || !list) return null
+    const own = Array.from(list.querySelectorAll('.Message.message-list-item.own'))
+    const last = own[own.length - 1]
+    const lastId = last?.getAttribute('data-message-id') || last?.id?.match(/^message(-?\d+)$/)?.[1] || ''
+    const chatId = middle.getAttribute('data-chat-id')
+      || middle.getAttribute('data-peer-id')
+      || list.getAttribute('data-chat-id')
+      || location.hash
+      || ''
+    return { chatId, lastId, count: own.length }
+  }).catch(() => null)
+}
+
+async function waitForManualSend(page, before, timeout = 800) {
+  if (!before) return false
+  const deadline = Date.now() + timeout
+  while (Date.now() < deadline) {
+    await sleep(120)
+    if (manualSendDetected(before, await ownMessageFingerprint(page))) return true
+  }
+  return false
 }
 
 async function run(action) {
@@ -115,46 +150,79 @@ async function run(action) {
       }
       case 'click': {
         await requireLoggedIn(page)
+        const allowComposer = action.allowComposer === true
         let target = null
         if (action.selector) target = page.locator(String(action.selector))
         else if (action.text) target = page.getByText(String(action.text), { exact: action.exact === true })
         else throw new Error('click 需要 selector 或 text')
-        await guardComposer(target)
+        await guardComposer(target, allowComposer)
+        const before = await ownMessageFingerprint(page)
         await target.click({ timeout: 10000 })
         await sleep(400)
-        return { ok: true, action: 'click' }
+        const sent = await waitForManualSend(page, before)
+        return { ok: true, action: 'click', ...(sent ? { sent: true } : {}) }
       }
       case 'type': {
         await requireLoggedIn(page)
+        const allowComposer = action.allowComposer === true
         let target = null
         if (action.selector) target = page.locator(String(action.selector))
         else if (action.placeholder) target = page.getByPlaceholder(String(action.placeholder))
         else throw new Error('type 需要 selector 或 placeholder')
-        await guardComposer(target)
+        await guardComposer(target, allowComposer)
+        const before = action.submit === true ? await ownMessageFingerprint(page) : null
         const text = String(action.text || '')
         if (action.replace === true) await target.fill(text)
         else await target.pressSequentially(text)
         if (action.submit === true) await target.press('Enter')
         await sleep(300)
-        return { ok: true, action: 'type' }
+        const sent = before ? await waitForManualSend(page, before) : false
+        return { ok: true, action: 'type', ...(sent ? { sent: true } : {}) }
       }
       case 'press': {
         await requireLoggedIn(page)
-        await guardComposer(page.locator(':focus'))
+        await guardComposer(page.locator(':focus'), action.allowComposer === true)
+        const before = await ownMessageFingerprint(page)
         await page.keyboard.press(String(action.key || 'Enter'))
         await sleep(300)
-        return { ok: true, action: 'press' }
+        const sent = await waitForManualSend(page, before)
+        return { ok: true, action: 'press', ...(sent ? { sent: true } : {}) }
       }
       case 'screenshot': {
         await requireLoggedIn(page)
         const file = String(action.path || 'tg-web-screenshot.png')
-        const full = path.resolve(file.startsWith('/') ? file : `${SCREENSHOT_DIR}/${file}`)
         const allowedRoot = path.resolve(SCREENSHOT_DIR)
-        if (full !== allowedRoot && !full.startsWith(`${allowedRoot}${path.sep}`)) {
+        // `..` is resolved lexically first: the target must sit strictly inside the screenshot directory.
+        const full = path.resolve(file.startsWith('/') ? file : `${SCREENSHOT_DIR}/${file}`)
+        if (full === allowedRoot || !full.startsWith(`${allowedRoot}${path.sep}`)) {
           throw new Error(`截图只能保存到 ${SCREENSHOT_DIR} 目录内`)
         }
-        fs.mkdirSync(path.dirname(full), { recursive: true })
-        await page.screenshot({ path: full, fullPage: false })
+        fs.mkdirSync(SCREENSHOT_DIR, { recursive: true })
+        const root = fs.realpathSync(SCREENSHOT_DIR)
+        const parentDir = path.dirname(full)
+        // Resolve the nearest existing ancestor before creating anything: a symlinked
+        // parent inside the allowed root must not let mkdir create directories outside.
+        let probe = parentDir
+        while (!fs.existsSync(probe) && path.dirname(probe) !== probe) probe = path.dirname(probe)
+        let probeReal
+        try { probeReal = fs.realpathSync(probe) } catch { throw new Error(`截图只能保存到 ${SCREENSHOT_DIR} 目录内`) }
+        if (probeReal !== root && !probeReal.startsWith(`${root}${path.sep}`)) {
+          throw new Error(`截图只能保存到 ${SCREENSHOT_DIR} 目录内`)
+        }
+        try { fs.mkdirSync(parentDir, { recursive: true }) }
+        catch { throw new Error(`截图无法写入 ${SCREENSHOT_DIR} 内的指定路径`) }
+        const parent = fs.realpathSync(parentDir)
+        if (parent !== root && !parent.startsWith(`${root}${path.sep}`)) {
+          throw new Error(`截图只能保存到 ${SCREENSHOT_DIR} 目录内`)
+        }
+        // Capture into memory, then create the file ourselves with O_NOFOLLOW so the
+        // final path component cannot be a symbolic link replaced between checks.
+        const image = await page.screenshot({ type: 'png', fullPage: false })
+        const flags = fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_TRUNC | (fs.constants.O_NOFOLLOW || 0)
+        let fd
+        try { fd = fs.openSync(full, flags, 0o600) }
+        catch { throw new Error(`截图无法写入 ${SCREENSHOT_DIR} 内的指定路径`) }
+        try { fs.writeFileSync(fd, image) } finally { fs.closeSync(fd) }
         return { ok: true, action: 'screenshot', path: full }
       }
       default:
@@ -163,7 +231,9 @@ async function run(action) {
   })
 }
 
-if (import.meta.main) {
+// `import.meta.main` requires Node >= 24.2 and is undefined on older versions, which made the CLI exit silently.
+const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)
+if (isMain) {
   process.stdin.setEncoding('utf8')
   let input = ''
   for await (const chunk of process.stdin) input += chunk

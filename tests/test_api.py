@@ -60,7 +60,9 @@ class OfflineLogin(unittest.TestCase):
         self.addCleanup(self.flow.reset)
         self.temp = self.login.ACCOUNT
         self.mapping = {"enabled": True, "pendingLogin": self.temp,
-                        "accounts": {self.temp: {"temp": True, "backend": "api", "instance": "test-instance"}}}
+                        "accounts": {self.temp: {"temp": True, "backend": "api",
+                                                 "instance": "test-instance", "logging_in": True,
+                                                 "logged_in": True}}}
         self.save_map()
 
     def use(self, patcher):
@@ -135,6 +137,12 @@ class OfflineLogin(unittest.TestCase):
         self.mapping["accounts"][self.temp]["instance"] = "another"
         self.save_map()
         self.assertTrue(self.flow.act(BOT)["error"])
+        self.mapping["accounts"][self.temp]["instance"] = "test-instance"
+        self.mapping["accounts"][self.temp]["logging_in"] = False
+        self.save_map()
+        self.assertTrue(self.flow.act(BOT)["error"])
+        self.mapping["accounts"][self.temp]["logging_in"] = True
+        self.save_map()
         self.bot_api.assert_not_called()
 
     def test_cancellation_during_verification(self):
@@ -149,6 +157,7 @@ class OfflineLogin(unittest.TestCase):
 
     def test_bot_without_telethon_and_busy_lock(self):
         self.login.MAP_LOCK.mkdir()
+        (self.login.MAP_LOCK / "pid").write_text(str(os.getpid()), encoding="ascii")
         os.utime(self.login.MAP_LOCK, (1, 1))
         with patch.object(self.login, "LOCK_TIMEOUT", 0), patch("importlib.util.find_spec", return_value=None):
             result = self.flow.act(BOT)
@@ -158,6 +167,7 @@ class OfflineLogin(unittest.TestCase):
         self.assertTrue(self.login.MAP_LOCK.is_dir())
         self.assertEqual(self.read_map(), self.mapping)
         self.assertFalse(self.bot.token_file("helper").exists())
+        (self.login.MAP_LOCK / "pid").unlink()
         self.login.MAP_LOCK.rmdir()
         self.assertEqual(self.flow.act({"action": "save"})["status"], "logged_in")
         self.bot_api.assert_called_once()
@@ -165,6 +175,25 @@ class OfflineLogin(unittest.TestCase):
         self.assertEqual(self.bot.token_file("helper").stat().st_mode & 0o777, 0o600)
         self.assertEqual(self.read_map()["activeAccount"], "helper")
         self.assertNotIn(BOT["token"], str(self.read_map()))
+
+    def test_stale_map_lock_is_reclaimed(self):
+        for with_pid in (False, True):
+            with self.subTest(with_pid=with_pid):
+                self.login.MAP_LOCK.mkdir()
+                if with_pid:
+                    (self.login.MAP_LOCK / "pid").write_text("999999", encoding="ascii")
+                os.utime(self.login.MAP_LOCK, (1, 1))
+                with patch.object(self.login.os, "kill", side_effect=ProcessLookupError):
+                    with self.login.map_lock():
+                        self.assertEqual((self.login.MAP_LOCK / "pid").read_text(encoding="ascii"),
+                                         str(os.getpid()))
+                self.assertFalse(self.login.MAP_LOCK.exists())
+
+    def test_disconnect_failure_does_not_replace_success(self):
+        self.client.disconnect.side_effect = RuntimeError("disconnect failed")
+        result = self.flow.act(START)
+        self.assertEqual(result["mode"], "code")
+        self.assertFalse(result["error"])
 
     def test_rollback_on_map_write_error_and_retry(self):
         def fail_map(path, data):
@@ -228,6 +257,30 @@ class OfflineLogin(unittest.TestCase):
         self.assertNotIn("__CSS__", html)
         for item in ("apiTab", "botTab", "x-tg-instance", "one-time-code", "Telethon", "role=\"alert\""):
             self.assertIn(item, html)
+
+    def test_mobile_login_page_and_state_require_instance_token(self):
+        html = self.login.html_page("test-instance")
+        self.assertIn('const TOKEN = "test-instance"', html)
+        self.assertIn("'x-tg-instance':TOKEN", html)
+        handler = object.__new__(self.login.Handler)
+        handler.headers = {"Host": "127.0.0.1:43110"}
+        handler.server = SimpleNamespace(flow=self.flow)
+        handler.reply = Mock()
+        handler.path = "/"
+        handler.do_GET()
+        handler.reply.assert_called_with({}, 403)
+        handler.path = "/?token=wrong"
+        handler.do_GET()
+        handler.reply.assert_called_with({}, 403)
+        handler.path = "/?token=test-instance"
+        handler.do_GET()
+        self.assertIn('const TOKEN = "test-instance"', handler.reply.call_args.args[0])
+        handler.path = "/api/state"
+        handler.do_GET()
+        handler.reply.assert_called_with({}, 403)
+        handler.headers["x-tg-instance"] = "test-instance"
+        handler.do_GET()
+        self.assertEqual(handler.reply.call_args.args[0]["instance"], "test-instance")
 
 
 if __name__ == "__main__":

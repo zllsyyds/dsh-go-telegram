@@ -2,14 +2,20 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { spawn } from 'node:child_process'
-import { DEPS_DIR, managedDir, owned, probeRuntime, checkWeb, checkPython } from './runtime.mjs'
+import { DEPS_DIR, managedDir, owned, probeRuntime, checkWeb, checkPython, effectiveDepsMirrors } from './runtime.mjs'
 
 process.umask(0o077)
 const [target='all',operation='install']=process.argv.slice(2)
 if (!['web','api','all'].includes(target) || !['install','repair','remove'].includes(operation) || (target==='all' && operation!=='install')) throw Error('无效的依赖操作')
 const lock=path.join(DEPS_DIR,'install.lock')
 const file=path.join(DEPS_DIR,'install-status.json')
-let status={state:'running',target,operation,pid:process.pid,startedAt:new Date().toISOString(),progress:0}
+function procStart(pid) {
+  try {
+    const stat=fs.readFileSync(`/proc/${pid}/stat`,'utf8')
+    return stat.slice(stat.lastIndexOf(')')+2).split(' ')[19]||''
+  } catch { return '' }
+}
+let status={state:'running',target,operation,pid:process.pid,pidStart:procStart(process.pid),startedAt:new Date().toISOString(),progress:0}
 let child, cancelled=false, paused=false, timeout, killTimer
 function report(change) {
   status={...status,...change,paused}
@@ -44,7 +50,12 @@ function control(command) {
   }
 }
 process.on('message',control)
-process.on('disconnect',()=>{if(paused) control('cancel')})
+const parentPid=process.ppid
+const orphanTimer=setInterval(()=>{
+  if(status.state==='running' && !cancelled && process.ppid!==parentPid) control('cancel')
+},5000)
+orphanTimer.unref?.()
+process.on('disconnect',()=>{if(status.state==='running' && !cancelled) control('cancel')})
 process.on('SIGTERM',()=>control('cancel'))
 function check() {if(cancelled) throw Error('已取消')}
 function run(cmd,args,cwd,env={},download=false) {
@@ -63,13 +74,17 @@ function run(cmd,args,cwd,env={},download=false) {
       sample=setInterval(()=>{
         if(paused || cancelled) {lastTime=Date.now();return}
         let bytes=0
-        try {
-          for(const name of fs.readdirSync(env.TMPDIR,{recursive:true})) {
-            if(!name.endsWith('.zip')) continue
-            const st=fs.lstatSync(path.join(env.TMPDIR,name))
-            if(st.isFile()) bytes+=st.size
-          }
-        } catch { /* the downloader can remove an archive between samples */ }
+        // Playwright writes its archive under the browsers directory, while some
+        // versions/emulators use TMPDIR. Scan both.
+        for(const root of [env.TMPDIR, env.PLAYWRIGHT_BROWSERS_PATH].filter(Boolean)) {
+          try {
+            for(const name of fs.readdirSync(root,{recursive:true})) {
+              if(!name.endsWith('.zip')) continue
+              const st=fs.lstatSync(path.join(root,name))
+              if(st.isFile()) bytes+=st.size
+            }
+          } catch { /* the downloader can remove an archive between samples */ }
+        }
         const now=Date.now()
         const speed=Math.max(0,bytes-lastBytes)*1000/Math.max(1,now-lastTime)
         lastTime=now;lastBytes=bytes
@@ -86,15 +101,20 @@ function run(cmd,args,cwd,env={},download=false) {
   })
 }
 async function build(kind,dir) {
+  const mirrors=effectiveDepsMirrors()
   if(kind==='web') {
     report({step:'npm',message:'安装 Playwright',progress:8})
     fs.writeFileSync(path.join(dir,'package.json'),JSON.stringify({private:true,dependencies:{playwright:'1.66.1'}}))
-    await run('npm',['install','--no-audit','--no-fund','--ignore-scripts'],dir)
+    const npmArgs=['install','--no-audit','--no-fund','--ignore-scripts']
+    if(mirrors.npmRegistry) npmArgs.push('--registry='+mirrors.npmRegistry)
+    await run('npm',npmArgs,dir)
     report({step:'browser',message:'准备下载 Chromium',progress:25})
     const temp=path.join(dir,'tmp')
     fs.mkdirSync(temp)
+    const pwEnv={PLAYWRIGHT_BROWSERS_PATH:path.join(dir,'browsers'),TMPDIR:temp}
+    if(mirrors.playwrightHost) pwEnv.PLAYWRIGHT_DOWNLOAD_HOST=mirrors.playwrightHost
     await run(process.execPath,[path.join(dir,'node_modules/playwright/cli.js'),'install','chromium','--only-shell'],dir,
-      {PLAYWRIGHT_BROWSERS_PATH:path.join(dir,'browsers'),TMPDIR:temp},true)
+      pwEnv,true)
     fs.rmSync(temp,{recursive:true,force:true})
     report({step:'verify',message:'验证浏览器',progress:94,bytes:0,speed:0})
     if(!(await checkWeb(dir)).web) throw Error('浏览器不可用')
@@ -103,7 +123,10 @@ async function build(kind,dir) {
     const venv=path.join(dir,'venv'), python=path.join(venv,'bin/python')
     await run('python3',['-m','venv',venv],dir)
     report({message:'安装 Telethon 和 qrcode',progress:38})
-    await run(python,['-m','pip','install','--disable-pip-version-check','-r',path.join(import.meta.dirname,'requirements.txt')],dir)
+    const pipArgs=['-m','pip','install','--disable-pip-version-check']
+    if(mirrors.pipIndexUrl) pipArgs.push('-i',mirrors.pipIndexUrl)
+    pipArgs.push('-r',path.join(import.meta.dirname,'requirements.txt'))
+    await run(python,pipArgs,dir)
     report({step:'verify',message:'验证 API 环境',progress:94})
     if(!(await checkPython(python)).python) throw Error('API 环境不可用')
   }
@@ -152,7 +175,8 @@ catch {
   report({state:cancelled?'cancelled':'error',step:'end',message:error,error,finishedAt:new Date().toISOString()})
   process.exitCode=1
 } finally {
-  fs.unlinkSync(lock)
+  clearInterval(orphanTimer)
+  try { fs.unlinkSync(lock) } catch {}
   process.off('message',control)
   if(process.connected)process.disconnect()
 }

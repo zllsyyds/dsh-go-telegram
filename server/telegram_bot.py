@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Telegram Bot API helper for dsh-go-telegram."""
+import http.client
 import json
 import mimetypes
 import os
@@ -8,12 +9,14 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
+from datetime import datetime, timezone
 from pathlib import Path
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR))
 
 from telegram_api import CONFIG_DIR as BASE, safe_account_name  # noqa: E402
+from tg_files import FileNotAllowedError, UploadFileError, cleanup_snapshot, snapshot_file  # noqa: E402
 
 BOT_DIR = BASE / "tg-bot-accounts"
 
@@ -80,6 +83,96 @@ def profile_name(me):
     return str(me.get("first_name") or f"bot{me.get('id', '')}")
 
 
+def chat_cache_file():
+    return BASE / "tg-bot-chats.json"
+
+
+def load_chat_cache():
+    try:
+        data = json.loads(chat_cache_file().read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def cached_chats(account):
+    items = load_chat_cache().get(account)
+    if not isinstance(items, list):
+        return []
+    result = []
+    for item in items:
+        if not isinstance(item, dict) or item.get("id") is None:
+            continue
+        result.append({
+            "id": item.get("id"),
+            "title": item.get("title") or item.get("username") or str(item.get("id")),
+            "username": item.get("username"),
+            "type": item.get("type"),
+        })
+    return result[:50]
+
+
+def remember_chats(account, chats):
+    if isinstance(chats, dict):
+        chats = [chats]
+    fresh = []
+    for chat in chats or []:
+        if not isinstance(chat, dict) or chat.get("id") is None:
+            continue
+        fresh.append({
+            "id": chat.get("id"),
+            "title": chat.get("title") or chat.get("username") or chat.get("first_name") or str(chat.get("id")),
+            "username": chat.get("username"),
+            "type": chat.get("type"),
+        })
+    if not fresh:
+        return
+    data = load_chat_cache()
+    merged = {}
+    for item in fresh + cached_chats(account):
+        merged.setdefault(str(item.get("id")), item)
+    data[account] = list(merged.values())[:50]
+    try:
+        BASE.mkdir(parents=True, exist_ok=True, mode=0o700)
+        path = chat_cache_file()
+        tmp = path.with_name(f"{path.name}.{os.getpid()}.{uuid.uuid4().hex}.tmp")
+        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, path)
+    except Exception:
+        pass
+
+
+def chats_from_updates(updates):
+    chats = {}
+    for update in updates:
+        if not isinstance(update, dict):
+            continue
+        msg = update.get("message") or update.get("edited_message") or update.get("channel_post") or update.get("edited_channel_post")
+        if msg is None and isinstance(update.get("callback_query"), dict):
+            msg = update["callback_query"].get("message")
+        if not isinstance(msg, dict):
+            continue
+        chat = msg.get("chat") or {}
+        chat_id = chat.get("id")
+        if chat_id is None:
+            continue
+        chats.setdefault(chat_id, {
+            "id": chat_id,
+            "title": chat.get("title") or chat.get("username") or chat.get("first_name") or str(chat_id),
+            "username": chat.get("username"),
+            "type": chat.get("type"),
+        })
+    return list(chats.values())
+
+
+def retry_after(exc):
+    try:
+        return int((exc.headers or {}).get("Retry-After", 30))
+    except (TypeError, ValueError):
+        return 30
+
+
 def send_message(token, action):
     chat = action.get("chat")
     text = action.get("text")
@@ -87,36 +180,45 @@ def send_message(token, action):
     if not chat:
         return {"ok": False, "error": "缺少 chat"}
     if file_path:
-        path = Path(str(file_path))
-        if not path.is_file():
-            return {"ok": False, "error": "文件不存在"}
-        if path.stat().st_size > 50 * 1024 * 1024:
-            return {"ok": False, "error": "机器人发送文件不能超过 50 MB"}
-        ext = path.suffix.lower()
-        if ext in (".jpg", ".jpeg", ".png", ".webp"):
-            method, field = "sendPhoto", "photo"
-        elif ext in (".ogg", ".opus"):
-            method, field = "sendVoice", "voice"
-        elif ext in (".mp3", ".m4a", ".flac", ".wav"):
-            method, field = "sendAudio", "audio"
-        elif ext in (".mp4", ".mov", ".mkv", ".webm"):
-            method, field = "sendVideo", "video"
-        else:
-            method, field = "sendDocument", "document"
-        fields = {
-            "chat_id": chat,
-            "disable_notification": "true" if action.get("disable_notification") else "false",
-        }
-        if text is not None:
-            fields["caption"] = text
-        if action.get("reply_to") is not None:
-            fields["reply_to_message_id"] = str(action["reply_to"])
-        if action.get("parse_mode"):
-            fields["parse_mode"] = str(action["parse_mode"])
-        res = api_multipart(token, method, fields, str(path), field)
-        if not res.get("ok"):
-            return {"ok": False, "error": "发送失败"}
-        return {"ok": True, "message": res.get("result")}
+        tmpdir = None
+        try:
+            try:
+                path, tmpdir, _ = snapshot_file(file_path, action.get("file_sha256"))
+            except FileNotAllowedError:
+                return {"ok": False, "error": "文件不在允许的上传目录"}
+            except UploadFileError as exc:
+                return {"ok": False, "error": str(exc)}
+            ext = path.suffix.lower()
+            if ext in (".jpg", ".jpeg", ".png", ".webp"):
+                method, field = "sendPhoto", "photo"
+            elif ext in (".ogg", ".opus"):
+                method, field = "sendVoice", "voice"
+            elif ext in (".mp3", ".m4a", ".flac", ".wav"):
+                method, field = "sendAudio", "audio"
+            elif ext in (".mp4", ".mov", ".mkv", ".webm"):
+                method, field = "sendVideo", "video"
+            else:
+                method, field = "sendDocument", "document"
+            limit_mb = 10 if method == "sendPhoto" else 50
+            if path.stat().st_size > limit_mb * 1024 * 1024:
+                kind = "图片" if method == "sendPhoto" else "文件"
+                return {"ok": False, "error": f"机器人发送{kind}不能超过 {limit_mb} MB"}
+            fields = {
+                "chat_id": chat,
+                "disable_notification": "true" if action.get("disable_notification") else "false",
+            }
+            if text is not None:
+                fields["caption"] = text
+            if action.get("reply_to") is not None:
+                fields["reply_to_message_id"] = str(action["reply_to"])
+            if action.get("parse_mode"):
+                fields["parse_mode"] = str(action["parse_mode"])
+            res = api_multipart(token, method, fields, str(path), field)
+            if not res.get("ok"):
+                return {"ok": False, "error": "发送失败"}
+            return {"ok": True, "message": res.get("result")}
+        finally:
+            cleanup_snapshot(tmpdir)
     if text is None:
         return {"ok": False, "error": "缺少 text"}
     params = {
@@ -159,20 +261,59 @@ def run_json(action):
                 "me": me,
             }
 
+        if act == "health":
+            res = api(token, "getMe")
+            if not res.get("ok"):
+                return {"ok": False, "error": "机器人登录失效"}
+            me = res.get("result") or {}
+            webhook = None
+            try:
+                hook = api(token, "getWebhookInfo")
+                if hook.get("ok"):
+                    info = hook.get("result") or {}
+                    webhook = {
+                        "url": str(info.get("url") or ""),
+                        "pending_update_count": int(info.get("pending_update_count") or 0),
+                        "last_error_date": info.get("last_error_date"),
+                        "last_error_message": str(info.get("last_error_message") or ""),
+                    }
+            except Exception:
+                webhook = None
+            updated = None
+            try:
+                updated = datetime.fromtimestamp(
+                    token_file(account).stat().st_mtime, timezone.utc
+                ).isoformat()
+            except OSError:
+                updated = None
+            return {
+                "ok": True,
+                "account": account,
+                "logged_in": True,
+                "user_id": me.get("id"),
+                "username": me.get("username"),
+                "profile_name": profile_name(me),
+                "is_bot": bool(me.get("is_bot")),
+                "can_join_groups": me.get("can_join_groups"),
+                "can_read_all_group_messages": me.get("can_read_all_group_messages"),
+                "token_updated_at": updated,
+                "webhook": webhook,
+            }
+
         if act == "send":
             try:
-                return send_message(token, action)
+                result = send_message(token, action)
+                if result.get("ok"):
+                    remember_chats(account, (result.get("message") or {}).get("chat"))
+                return result
             except urllib.error.HTTPError as exc:
                 if exc.code == 429:
-                    try:
-                        retry = int((exc.headers or {}).get("Retry-After", 30))
-                    except (TypeError, ValueError):
-                        retry = 30
+                    retry = retry_after(exc)
                     return {"ok": False, "error": f"Telegram 限流，需等待 {retry} 秒", "retry_after": retry}
                 if 500 <= exc.code < 600:
                     return {"ok": False, "outcome": "unknown", "error": "发送结果未确认，请手动核实，不要重发"}
                 return {"ok": False, "error": f"机器人请求失败（HTTP {exc.code}）"}
-            except (urllib.error.URLError, TimeoutError, OSError):
+            except (urllib.error.URLError, http.client.HTTPException, ValueError, TimeoutError, OSError):
                 return {"ok": False, "outcome": "unknown", "error": "发送结果未确认，请手动核实，不要重发"}
 
         if act == "react":
@@ -204,7 +345,75 @@ def run_json(action):
             res = api(token, "getUpdates", params)
             if not res.get("ok"):
                 return {"ok": False, "error": res.get("description") or "读取更新失败"}
-            return {"ok": True, "updates": res.get("result") or []}
+            updates = res.get("result") or []
+            remember_chats(account, chats_from_updates(updates))
+            return {"ok": True, "updates": updates}
+
+        if act == "chats":
+            params = {
+                "limit": min(int(action.get("limit") or 20), 100),
+                "timeout": 0,
+            }
+            try:
+                res = api(token, "getUpdates", params)
+            except urllib.error.HTTPError as exc:
+                if exc.code != 409:
+                    raise
+                res = {"ok": False}
+            if not res.get("ok"):
+                cached = cached_chats(account)
+                return {
+                    "ok": True,
+                    "chats": cached,
+                    "source": "cache",
+                    "warning": "机器人使用了 webhook，无法读取最新会话；显示本地记录，可先用默认频道手动填写",
+                }
+            remember_chats(account, chats_from_updates(res.get("result") or []))
+            return {"ok": True, "chats": cached_chats(account), "source": "updates"}
+
+        if act == "remember_chat":
+            chat = action.get("chat")
+            if not chat:
+                return {"ok": False, "error": "缺少 chat"}
+            res = api(token, "getChat", {"chat_id": chat})
+            if not res.get("ok"):
+                return {"ok": False, "error": "读取会话失败，请确认会话 ID 或机器人已在该会话中"}
+            info = res.get("result") or {}
+            remember_chats(account, info)
+            return {"ok": True, "chat": info}
+
+        if act == "unread":
+            params = {
+                "limit": min(int(action.get("limit") or 20), 100),
+                "timeout": 0,
+            }
+            res = api(token, "getUpdates", params)
+            if not res.get("ok"):
+                return {"ok": False, "error": "读取更新失败，可能机器人未启用更新或使用了 webhook"}
+            updates = res.get("result") or []
+            chats = {}
+            for update in updates:
+                if not isinstance(update, dict):
+                    continue
+                msg = update.get("message") or update.get("edited_message") or update.get("channel_post") or update.get("edited_channel_post")
+                if msg is None and isinstance(update.get("callback_query"), dict):
+                    msg = update["callback_query"].get("message")
+                if not isinstance(msg, dict):
+                    continue
+                chat = msg.get("chat") or {}
+                chat_id = chat.get("id")
+                if chat_id is None:
+                    continue
+                entry = chats.setdefault(chat_id, {
+                    "id": chat_id,
+                    "title": chat.get("title") or chat.get("username") or chat.get("first_name") or str(chat_id),
+                    "type": chat.get("type"),
+                    "unread": 0,
+                })
+                entry["unread"] += 1
+            items = sorted(chats.values(), key=lambda item: -item["unread"])
+            remember_chats(account, list(chats.values()))
+            return {"ok": True, "total": sum(item["unread"] for item in items), "chats": items[:50]}
 
         if act == "get_chat":
             chat = action.get("chat")
@@ -213,6 +422,7 @@ def run_json(action):
             res = api(token, "getChat", {"chat_id": chat})
             if not res.get("ok"):
                 return {"ok": False, "error": res.get("description") or "读取会话失败"}
+            remember_chats(account, res.get("result"))
             return {"ok": True, "chat": res.get("result")}
 
         if act == "get_chat_member":
@@ -301,8 +511,22 @@ def run_json(action):
                 return {"ok": False, "error": res.get("description") or "解封失败"}
             return {"ok": True, "result": res.get("result")}
 
+        if act == "leave":
+            chat = action.get("chat")
+            if not chat:
+                return {"ok": False, "error": "缺少 chat"}
+            res = api(token, "leaveChat", {"chat_id": chat})
+            if not res.get("ok"):
+                return {"ok": False, "error": res.get("description") or "退出失败"}
+            return {"ok": True, "result": res.get("result")}
+
         return {"ok": False, "error": f"未知 action：{act}"}
     except urllib.error.HTTPError as exc:
+        if exc.code == 429:
+            retry = retry_after(exc)
+            return {"ok": False, "error": f"Telegram 限流，需等待 {retry} 秒", "retry_after": retry}
+        if 500 <= exc.code < 600 and act in ("react", "ban_chat_member", "unban_chat_member"):
+            return {"ok": False, "outcome": "unknown", "error": "操作结果未确认，请手动核实，不要重复操作"}
         return {"ok": False, "error": f"机器人请求失败（HTTP {exc.code}）"}
     except Exception as exc:
         return {"ok": False, "error": f"机器人请求失败（{type(exc).__name__}）"}

@@ -1,6 +1,9 @@
 import fs from 'node:fs'
 const css = fs.readFileSync(new URL('login.css',import.meta.url),'utf8')
-export function loginPage() {
+// The page is only served when the request carries the instance token, and the
+// same token is embedded here so every API call from the page proves it.
+export function loginPage(instance) {
+  const token = JSON.stringify(String(instance ?? '')).replace(/</g,'\\u003c')
   return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Telegram 网页登录</title><style>${css}</style></head><body><main class="box">
@@ -17,6 +20,8 @@ export function loginPage() {
 <p class="muted">这是本机登录页。不要把验证码、密码或二维码发到聊天里。</p></main>
 <script>
 const el = id => document.getElementById(id)
+const TOKEN = ${token}
+const expired = Error('登录页已失效，请返回面板重新打开。')
 let busy = false, timer, step = '', byPhone = false, serial = 0, state, done = false
 function error(text) { el('error').textContent=text||''; el('error').hidden=!text }
 function render(s,submitted=false) {
@@ -42,16 +47,20 @@ async function request(action,data={}) {
   const n=++serial
   if(action){busy=true;error('');document.querySelectorAll('button').forEach(b=>b.disabled=true)}
   try {
-    const response=await fetch(action?'/api/action':'/api/state',action?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action,...data})}:{cache:'no-store'})
-    const reply=await response.json()
+    // Every call carries the instance token; polling asks the server to re-read the page.
+    const response=await fetch(action?'/api/action':'/api/state?refresh=1',action
+      ?{method:'POST',headers:{'Content-Type':'application/json','x-tg-instance':TOKEN},body:JSON.stringify({action,...data})}
+      :{cache:'no-store',headers:{'x-tg-instance':TOKEN}})
+    if(response.status===403) throw expired
+    const reply=await response.json().catch(()=>null)
     if(n!==serial) return
-    if(!reply.status) throw Error()
+    if(!response.ok || !reply?.status) throw Error()
     render(reply,!!action)
-  } catch {if(n===serial) error('登录页连接中断，请返回面板检查状态。')}
+  } catch(e) {if(n===serial) error(e===expired?expired.message:'登录页连接中断，请返回面板检查状态。')}
   finally {
     if(n===serial){
       busy=false;document.querySelectorAll('button').forEach(b=>b.disabled=false)
-      if(!done) timer=setTimeout(()=>request(),2000)
+      if(!done) timer=setTimeout(()=>request(),1000)
     }
   }
 }

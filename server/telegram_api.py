@@ -13,12 +13,16 @@ JSON mode (used by the DSH tool):
 import asyncio
 import getpass
 import hashlib
+import html
 import json
 import os
+import re
 import sys
 import tempfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+
+from tg_files import FileNotAllowedError, UploadFileError, cleanup_snapshot, snapshot_file
 
 CONFIG_DIR = Path(os.environ.get("DSH_TG_BASE") or "/root/.config/ksu-adb-control")
 API_FILE = CONFIG_DIR / "telegram_api.json"
@@ -210,7 +214,11 @@ def parse_chat(chat):
     if text.startswith("https://t.me/"):
         rest = text[len("https://t.me/"):].split("?", 1)[0].rstrip("/")
         parts = rest.split("/")
-        if parts and parts[0] not in ("c",):
+        if len(parts) >= 2 and parts[0] == "c" and parts[1].isdigit():
+            return int("-100" + parts[1])
+        if len(parts) >= 2 and parts[0] == "s" and parts[1]:
+            return "@" + parts[1]
+        if parts and parts[0] not in ("c", "s"):
             return "@" + parts[0]
     if text.startswith("http://t.me/"):
         return parse_chat("https://t.me/" + text[len("http://t.me/"):])
@@ -230,6 +238,83 @@ async def resolve_entity(client, chat):
                 if dialog.id == wanted:
                     return dialog.entity
         raise
+
+
+def is_basic_group(entity):
+    """Telethon uses types.Chat for legacy small groups (no fine-grained rights)."""
+    return type(entity).__name__ == "Chat"
+
+
+def export_roots():
+    roots = [Path("/sdcard/Download/DSH-Go"), CONFIG_DIR / "tg-exports"]
+    if os.environ.get("DSH_TG_EXPORT_DIR"):
+        roots.append(Path(os.environ["DSH_TG_EXPORT_DIR"]))
+    roots.extend(Path(item) for item in os.environ.get("DSH_TG_EXPORT_DIRS", "").split(os.pathsep) if item)
+    resolved = []
+    for root in roots:
+        try:
+            root = root.expanduser().resolve()
+        except (OSError, RuntimeError):
+            continue
+        if root not in resolved:
+            resolved.append(root)
+    return resolved
+
+
+def default_export_dir():
+    if os.environ.get("DSH_TG_EXPORT_DIR"):
+        return Path(os.environ["DSH_TG_EXPORT_DIR"]).expanduser().resolve()
+    return Path("/sdcard/Download/DSH-Go/tg-exports").resolve()
+
+
+def write_export_file(target_dir, filename, text):
+    target_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    stem, suffix = Path(filename).stem, Path(filename).suffix
+    name = filename
+    counter = 1
+    while True:
+        out = target_dir / name
+        try:
+            fd = os.open(out, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            break
+        except FileExistsError:
+            name = f"{stem}-{counter}{suffix}"
+            counter += 1
+    with os.fdopen(fd, "w", encoding="utf-8") as stream:
+        stream.write(text)
+        stream.flush()
+        os.fsync(stream.fileno())
+    return out
+
+
+EXPORT_CSS = (
+    "body{font-family:system-ui,-apple-system,sans-serif;max-width:780px;margin:0 auto;padding:16px;"
+    "background:#fafafa;color:#111}article{background:#fff;border:1px solid #e5e5e5;border-radius:10px;"
+    "padding:10px 12px;margin:8px 0}header{font-size:12px;color:#666;margin-bottom:4px}"
+    "header strong{color:#111}p{margin:0;white-space:pre-wrap;word-break:break-word}"
+)
+
+
+def render_export_html(chat, messages, exported_at):
+    title = html.escape(str(chat.get("title") or chat.get("username") or "Telegram chat"))
+    parts = [
+        '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">',
+        '<meta name="viewport" content="width=device-width,initial-scale=1">',
+        f"<title>{title}</title><style>{EXPORT_CSS}</style></head><body>",
+        f"<h1>{title}</h1><p>导出时间：{html.escape(str(exported_at))} · {len(messages)} 条消息</p>",
+    ]
+    for m in messages:
+        sender = html.escape(str(m.get("sender_name") or m.get("sender_id") or "未知发送者"))
+        date = html.escape(str(m.get("date") or ""))
+        text = html.escape(str(m.get("text") or ""))
+        parts.append(
+            f"<article><header><strong>{sender}</strong> <time>{date}</time> "
+            f"<span>#{int(m.get('id') or 0)}</span></header><p>{text}</p></article>"
+        )
+    if not messages:
+        parts.append("<p>没有消息。</p>")
+    parts.append("</body></html>")
+    return "\n".join(parts)
 
 
 def msg_dict(msg):
@@ -304,6 +389,51 @@ async def run_json(action):
                 "me": user_dict(me),
             }
 
+        if act == "health":
+            profile_name = " ".join(x for x in [getattr(me, "first_name", ""), getattr(me, "last_name", "")] if x).strip()
+            if not profile_name:
+                profile_name = getattr(me, "username", None) or f"id{me.id}"
+            session_updated = None
+            try:
+                session_updated = datetime.fromtimestamp(
+                    session_file(account).stat().st_mtime, timezone.utc
+                ).isoformat()
+            except OSError:
+                session_updated = None
+            twofa = None
+            try:
+                from telethon.tl import functions as tl_functions
+                pwd = await client(tl_functions.account.GetPasswordRequest())
+                has_password = getattr(pwd, "has_password", None)
+                if has_password is not None:
+                    twofa = bool(has_password)
+            except Exception:
+                twofa = None
+            rights = None
+            if action.get("chat"):
+                try:
+                    entity = await resolve_entity(client, action["chat"])
+                    perm = await client.get_permissions(entity, me)
+                    rights = {}
+                    for key in ("is_admin", "is_creator", "change_info", "post_messages",
+                                "edit_messages", "delete_messages", "ban_users", "invite_users",
+                                "pin_messages", "add_admins", "anonymous", "manage_call"):
+                        if hasattr(perm, key):
+                            rights[key] = getattr(perm, key)
+                except Exception:
+                    rights = None
+            return {
+                "ok": True,
+                "account": account,
+                "logged_in": True,
+                "user_id": me.id,
+                "username": getattr(me, "username", None),
+                "profile_name": profile_name,
+                "twofa": twofa,
+                "session_updated_at": session_updated,
+                "rights": rights,
+            }
+
         if act == "chats":
             limit = min(int(action.get("limit") or 20), 100)
             items = []
@@ -317,6 +447,27 @@ async def run_json(action):
                     "unread": dialog.unread_count,
                 })
             return {"ok": True, "chats": items}
+
+        if act == "unread":
+            limit = min(int(action.get("limit") or 20), 100)
+            chats = []
+            total = 0
+            async for dialog in client.iter_dialogs(limit=limit):
+                count = int(getattr(dialog, "unread_count", 0) or 0)
+                if not count:
+                    continue
+                entity = dialog.entity
+                chats.append({
+                    "id": dialog.id,
+                    "title": dialog.name,
+                    "username": getattr(entity, "username", None),
+                    "type": type(entity).__name__,
+                    "unread": count,
+                    "mentions": int(getattr(dialog, "unread_mentions_count", 0) or 0),
+                })
+                total += count
+            chats.sort(key=lambda item: -item["unread"])
+            return {"ok": True, "total": total, "chats": chats[:limit]}
 
         if act == "read":
             entity = await resolve_entity(client, action.get("chat"))
@@ -337,8 +488,93 @@ async def run_json(action):
                 items.append(msg_dict(msg))
             return {"ok": True, "messages": items}
 
+        if act == "search_all":
+            query = str(action.get("query") or "").strip()
+            if not query:
+                return {"ok": False, "error": "缺少搜索关键词 query"}
+            limit = min(int(action.get("limit") or 20), 100)
+            chat_limit = min(int(action.get("chats") or 20), 50)
+            items = []
+            seen = set()
+            async for dialog in client.iter_dialogs(limit=chat_limit):
+                if len(items) >= limit:
+                    break
+                try:
+                    async for msg in client.iter_messages(
+                        dialog.entity, search=query, limit=min(5, limit - len(items))
+                    ):
+                        key = (dialog.id, msg.id)
+                        if key in seen:
+                            continue
+                        seen.add(key)
+                        item = msg_dict(msg)
+                        item["chat_id"] = dialog.id
+                        item["chat_title"] = dialog.name
+                        items.append(item)
+                        if len(items) >= limit:
+                            break
+                except Exception:
+                    continue
+            return {"ok": True, "query": query, "messages": items[:limit]}
+
+        if act == "export_chat":
+            chat = action.get("chat")
+            if not chat:
+                return {"ok": False, "error": "缺少目标聊天 chat"}
+            fmt = str(action.get("format") or "json").lower()
+            if fmt not in ("json", "html"):
+                return {"ok": False, "error": "format 只能是 json 或 html"}
+            try:
+                limit = min(int(action.get("limit") or 200), 1000)
+            except (TypeError, ValueError):
+                return {"ok": False, "error": "limit 无效"}
+            if limit < 1:
+                return {"ok": False, "error": "limit 无效"}
+            entity = await resolve_entity(client, chat)
+            title = getattr(entity, "title", None) or getattr(entity, "first_name", None) or str(chat)
+            messages = []
+            async for msg in client.iter_messages(entity, limit=limit):
+                messages.append(msg_dict(msg))
+            messages.reverse()
+            roots = export_roots()
+            if action.get("path"):
+                target = Path(str(action["path"])).expanduser().resolve()
+            else:
+                target = default_export_dir()
+            if not any(target == root or root in target.parents for root in roots):
+                return {"ok": False, "error": "导出目录必须位于 /sdcard/Download/DSH-Go 或插件导出目录内"}
+            if target.exists() and target.is_file():
+                return {"ok": False, "error": "导出路径必须是一个目录"}
+            chat_info = {
+                "id": entity.id,
+                "title": title,
+                "username": getattr(entity, "username", None),
+                "type": type(entity).__name__,
+            }
+            exported_at = datetime.now(timezone.utc).isoformat()
+            if fmt == "json":
+                content = json.dumps(
+                    {"chat": chat_info, "exported_at": exported_at, "count": len(messages), "messages": messages},
+                    ensure_ascii=False, indent=2,
+                )
+            else:
+                content = render_export_html(chat_info, messages, exported_at)
+            slug = re.sub(r"[^\w-]", "_", str(title), flags=re.UNICODE).strip("_")[:40] or "chat"
+            stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+            try:
+                out = write_export_file(target, f"telegram-{slug}-{stamp}.{fmt}", content)
+            except OSError:
+                return {"ok": False, "error": "导出文件写入失败"}
+            return {
+                "ok": True,
+                "path": str(out),
+                "format": fmt,
+                "count": len(messages),
+                "chat": chat_info,
+                "bytes": out.stat().st_size,
+            }
+
         if act == "send":
-            entity = await resolve_entity(client, action.get("chat"))
             text = action.get("text")
             file_path = action.get("file")
             reply_to = action.get("reply_to")
@@ -347,27 +583,53 @@ async def run_json(action):
                     reply_to = int(reply_to)
                 except (TypeError, ValueError):
                     return {"ok": False, "error": "reply_to 无效"}
+            tmpdir = None
             try:
+                entity = await resolve_entity(client, action.get("chat"))
+                payload = None
                 if file_path:
-                    if not Path(file_path).is_file():
-                        return {"ok": False, "error": "文件不存在，请检查路径"}
+                    try:
+                        snapshot_path, tmpdir, _ = snapshot_file(file_path, action.get("file_sha256"))
+                    except FileNotAllowedError:
+                        return {"ok": False, "error": "文件不在允许的上传目录"}
+                    except UploadFileError as exc:
+                        return {"ok": False, "error": str(exc)}
                     kwargs = {"caption": text or "", "reply_to": reply_to}
                     if action.get("voice_note") is True:
                         kwargs["voice_note"] = True
-                    msg = await client.send_file(entity, file_path, **kwargs)
+                    payload = ("file", str(snapshot_path), kwargs)
                 elif text:
-                    msg = await client.send_message(entity, text, reply_to=reply_to)
+                    payload = ("text", text, {"reply_to": reply_to})
                 else:
                     return {"ok": False, "error": "text 或 file 至少填一个"}
-                return {"ok": True, "message": msg_dict(msg)}
+                try:
+                    if payload[0] == "file":
+                        msg = await client.send_file(entity, payload[1], **payload[2])
+                    else:
+                        msg = await client.send_message(entity, payload[1], **payload[2])
+                except errors.FloodWaitError:
+                    raise
+                except (ConnectionError, TimeoutError, OSError, asyncio.TimeoutError):
+                    return {"ok": False, "outcome": "unknown", "error": "发送结果未确认，请手动核实，不要重发"}
+                except (errors.RPCError, TypeError, ValueError) as exc:
+                    return {"ok": False, "error": f"发送失败（{type(exc).__name__}）"}
+                # The request was dispatched. Any failure while formatting the result
+                # must not be reported as a known failure, or a retry could duplicate it.
+                try:
+                    return {"ok": True, "message": msg_dict(msg)}
+                except Exception:
+                    return {"ok": False, "outcome": "unknown", "error": "发送结果未确认，请手动核实，不要重发"}
             except errors.FloodWaitError:
                 raise
-            except Exception:
-                return {"ok": False, "outcome": "unknown", "error": "发送结果未确认，请手动核实，不要重发"}
+            finally:
+                cleanup_snapshot(tmpdir)
 
         if act == "edit":
+            text = action.get("text")
+            if not isinstance(text, str) or not text.strip():
+                return {"ok": False, "error": "text 不能为空"}
             entity = await resolve_entity(client, action.get("chat"))
-            msg = await client.edit_message(entity, int(action["message_id"]), action.get("text") or "")
+            msg = await client.edit_message(entity, int(action["message_id"]), text)
             return {"ok": True, "message": msg_dict(msg)}
 
         if act == "delete":
@@ -379,23 +641,65 @@ async def run_json(action):
             return {"ok": True, "deleted": ids}
 
         if act == "pin":
+            try:
+                message_id = int(action.get("message_id"))
+            except (TypeError, ValueError):
+                return {"ok": False, "error": "message_id 无效"}
+            if message_id < 1:
+                return {"ok": False, "error": "message_id 必须大于等于 1"}
             entity = await resolve_entity(client, action.get("chat"))
-            await client.pin_message(entity, int(action["message_id"]), notify=bool(action.get("notify", False)))
-            return {"ok": True, "pinned": int(action["message_id"])}
+            await client.pin_message(entity, message_id, notify=bool(action.get("notify", False)))
+            return {"ok": True, "pinned": message_id}
 
         if act == "unpin":
+            try:
+                message_id = int(action.get("message_id"))
+            except (TypeError, ValueError):
+                return {"ok": False, "error": "message_id 无效"}
+            if message_id < 1:
+                return {"ok": False, "error": "message_id 必须大于等于 1"}
             entity = await resolve_entity(client, action.get("chat"))
-            await client.unpin_message(entity, int(action["message_id"]))
-            return {"ok": True, "unpinned": int(action["message_id"])}
+            await client.unpin_message(entity, message_id)
+            return {"ok": True, "unpinned": message_id}
 
         if act == "forward":
+            if not action.get("to"):
+                return {"ok": False, "error": "缺少转发目标 to"}
             from_entity = await resolve_entity(client, action.get("chat"))
             to_entity = await resolve_entity(client, action.get("to"))
             ids = action.get("message_ids") or [action["message_id"]]
             if not isinstance(ids, list):
                 ids = [ids]
-            msgs = await client.forward_messages(to_entity, [int(x) for x in ids], from_entity)
-            return {"ok": True, "messages": [msg_dict(m) for m in msgs]}
+            try:
+                ids = [int(x) for x in ids]
+            except (TypeError, ValueError):
+                return {"ok": False, "error": "message_id 无效"}
+            try:
+                msgs = await client.forward_messages(to_entity, ids, from_entity)
+            except errors.FloodWaitError:
+                raise
+            except (ConnectionError, TimeoutError, OSError, asyncio.TimeoutError):
+                return {"ok": False, "outcome": "unknown", "error": "转发结果未确认，请手动核实，不要重发"}
+            except (errors.RPCError, TypeError, ValueError) as exc:
+                return {"ok": False, "error": f"转发失败（{type(exc).__name__}）"}
+            if msgs is None:
+                msgs = []
+            elif not isinstance(msgs, (list, tuple)):
+                msgs = [msgs]
+            messages = []
+            skipped = []
+            try:
+                for index, message_id in enumerate(ids):
+                    msg = msgs[index] if index < len(msgs) else None
+                    if msg is None:
+                        skipped.append(message_id)
+                    else:
+                        messages.append(msg_dict(msg))
+            except Exception:
+                return {"ok": False, "outcome": "unknown", "error": "转发结果未确认，请手动核实，不要重发"}
+            if not messages:
+                return {"ok": False, "error": "没有可转发的有效消息", "messages": [], "skipped": skipped}
+            return {"ok": True, "messages": messages, "skipped": skipped}
 
         if act == "react":
             entity = await resolve_entity(client, action.get("chat"))
@@ -403,10 +707,13 @@ async def run_json(action):
             emoji = str(action.get("emoji") or "").strip()
             if not emoji:
                 return {"ok": False, "error": "缺少表情回应 emoji"}
-            try:
-                await client.send_reaction(entity, message_id, emoji)
-            except TypeError:
-                await client.send_reaction(entity, message_id, reaction=emoji)
+            from telethon.tl import functions, types
+
+            await client(functions.messages.SendReactionRequest(
+                peer=entity,
+                msg_id=message_id,
+                reaction=[types.ReactionEmoji(emoticon=emoji)],
+            ))
             return {"ok": True, "reacted": message_id, "emoji": emoji}
 
         if act == "download":
@@ -477,19 +784,21 @@ async def run_json(action):
             entity = await resolve_entity(client, action.get("chat"))
             rights = await client.get_permissions(entity, me)
             data = {}
-            for key in ("is_admin", "is_creator", "can_change_info", "can_post_messages", "can_edit_messages",
-                        "can_delete_messages", "can_ban_users", "can_invite_users", "can_pin_messages",
-                        "can_promote_members", "can_manage_call", "can_manage_topics"):
+            for key in ("is_admin", "is_creator", "change_info", "post_messages", "edit_messages",
+                        "delete_messages", "ban_users", "invite_users", "pin_messages",
+                        "add_admins", "anonymous", "manage_call"):
                 if hasattr(rights, key):
                     data[key] = getattr(rights, key)
             return {"ok": True, "rights": data}
 
         if act == "promote":
             entity = await resolve_entity(client, action.get("chat"))
+            if is_basic_group(entity):
+                return {"ok": False, "error": "普通群组只能整体设为管理员，无法按权限提升；请改用超级群"}
             user = await client.get_entity(parse_chat(action.get("user")))
             allowed = ["change_info", "post_messages", "edit_messages", "delete_messages", "ban_users",
                        "invite_users", "pin_messages", "add_admins", "manage_call", "anonymous"]
-            rights = {k: bool(action[k]) for k in allowed if k in action}
+            rights = {k: bool(action.get(k, False)) for k in allowed}
             await client.edit_admin(entity, user, is_admin=True, **rights)
             return {"ok": True, "promoted": user_dict(user)}
 
@@ -500,26 +809,40 @@ async def run_json(action):
             return {"ok": True, "demoted": user_dict(user)}
 
         if act == "mute":
-            entity = await resolve_entity(client, action.get("chat"))
-            user = await client.get_entity(parse_chat(action.get("user")))
             seconds = action.get("seconds")
-            until = (datetime.now(timezone.utc) + timedelta(seconds=int(seconds))) if seconds else None
+            if seconds is not None:
+                try:
+                    seconds = int(seconds)
+                except (TypeError, ValueError):
+                    return {"ok": False, "error": "seconds 无效"}
+                if not 30 <= seconds <= 366 * 86400:
+                    return {"ok": False, "error": "seconds 必须在 30 到 31622400 之间"}
+            permanent = seconds is None
+            entity = await resolve_entity(client, action.get("chat"))
+            if is_basic_group(entity):
+                return {"ok": False, "error": "普通群组不支持临时禁言，请改用超级群"}
+            user = await client.get_entity(parse_chat(action.get("user")))
+            until = (datetime.now(timezone.utc) + timedelta(seconds=seconds)) if seconds is not None else None
             await client.edit_permissions(
                 entity, user, until_date=until, view_messages=True,
                 send_messages=False, send_media=False, send_stickers=False,
                 send_gifs=False, send_games=False, send_inline=False,
                 embed_link_previews=False, send_polls=False,
             )
-            return {"ok": True, "muted": user_dict(user), "seconds": seconds}
+            return {"ok": True, "muted": user_dict(user), "seconds": seconds, "permanent": permanent}
 
         if act == "ban":
             entity = await resolve_entity(client, action.get("chat"))
+            if is_basic_group(entity):
+                return {"ok": False, "error": "普通群组不支持通过权限封禁，请使用 kick 移除成员"}
             user = await client.get_entity(parse_chat(action.get("user")))
             await client.edit_permissions(entity, user, view_messages=False)
             return {"ok": True, "banned": user_dict(user)}
 
         if act == "unban":
             entity = await resolve_entity(client, action.get("chat"))
+            if is_basic_group(entity):
+                return {"ok": False, "error": "普通群组不支持通过权限解封，请使用超级群"}
             user = await client.get_entity(parse_chat(action.get("user")))
             await client.edit_permissions(entity, user, view_messages=True, send_messages=True,
                                           send_media=True, send_stickers=True, send_gifs=True,
@@ -531,6 +854,16 @@ async def run_json(action):
             user = await client.get_entity(parse_chat(action.get("user")))
             await client.kick_participant(entity, user)
             return {"ok": True, "kicked": user_dict(user)}
+
+        if act == "leave":
+            entity = await resolve_entity(client, action.get("chat"))
+            if type(entity).__name__ not in ("Chat", "Channel"):
+                return {"ok": False, "error": "只能退出群组或频道"}
+            await client.delete_dialog(entity)
+            return {"ok": True, "left": {
+                "id": getattr(entity, "id", None),
+                "title": getattr(entity, "title", None) or getattr(entity, "username", None),
+            }}
 
         return {"ok": False, "error": f"未知 action：{act}"}
     except errors.FloodWaitError as exc:

@@ -5,6 +5,7 @@
 import https from 'node:https'
 import fs from 'node:fs'
 import path from 'node:path'
+import { timingSafeEqual } from 'node:crypto'
 import { BASE, loadChromium } from './runtime.mjs'
 import { mutateMap, activeAccountOf, isTempAccount, normalizeAccount, uniqueName } from '../lib/accounts.mjs'
 import { loginPage } from './web-page.mjs'
@@ -30,13 +31,16 @@ async function stop() {
   stopped = true
   server.close()
   setTimeout(() => process.exit(0), 3000).unref()
-  if (!verified && page && !page.isClosed()) {
+  const tempProfile = ACCOUNT===`login-web-${INSTANCE.slice(0,12)}`
+  if (!verified && tempProfile) {
+    // A temporary profile that never reached a login form (or never opened a
+    // page) holds nothing worth keeping; a finished login has already moved it.
     try {
-      safeToDiscard = await page.locator('#auth-phone-number-form:visible, #auth-code-form:visible, #auth-password-form:visible, .qr-container:visible').count() > 0 && !(await isLoggedIn())
+      safeToDiscard = !page || page.isClosed() || await page.locator('#auth-phone-number-form:visible, #auth-code-form:visible, #auth-password-form:visible, .qr-container:visible').count() > 0 && !(await isLoggedIn())
     } catch { safeToDiscard = false }
   }
   await closeBrowserAfterLogin()
-  if (safeToDiscard && !verified && ACCOUNT===`login-web-${INSTANCE.slice(0,12)}`) {
+  if (safeToDiscard && !verified) {
     try { fs.rmSync(PROFILE_DIR,{recursive:true,force:true}) } catch {}
   }
   process.exit(0)
@@ -47,14 +51,20 @@ async function finishLogin(profileName) {
     if (stopped || map.enabled === false || map.pendingLogin !== ACCOUNT || old?.instance !== INSTANCE) throw Error('登录已取消')
     const current = activeAccountOf(map)
     let name = ACCOUNT
+    const checkedAt = new Date().toISOString()
     if (isTempAccount(ACCOUNT)) {
       name = uniqueName(map, profileName, n => fs.existsSync(path.join(ACCOUNTS_DIR,n)))
       const dest = path.join(ACCOUNTS_DIR,name)
       fs.renameSync(PROFILE_DIR,dest)
       rollback(() => fs.renameSync(dest,PROFILE_DIR))
       delete map.accounts[ACCOUNT]
+      map.accounts[name] = {backend:'web', logged_in:true, profile_name:profileName || name, checked_at:checkedAt}
+    } else {
+      // Explicit re-login keeps the account's policy, guard, default chat, note and user_id.
+      const info = {...old, backend:'web', logged_in:true, profile_name:profileName || old.profile_name || name, checked_at:checkedAt}
+      for (const k of ['instance','port','pid','pidStart','url','ready','temp','logging_in']) delete info[k]
+      map.accounts[name] = info
     }
-    map.accounts[name] = {backend:'web', logged_in:true, profile_name:profileName || name, checked_at:new Date().toISOString()}
     map.pendingLogin = null
     map.activeAccount = current || name
     map.lastAccount = name
@@ -65,6 +75,7 @@ fs.mkdirSync(PROFILE_DIR,{recursive:true,mode:0o700})
 
 let context = null
 let page = null
+let pageReady = false
 let qrCache = null
 let state = {
   instance: INSTANCE,
@@ -115,6 +126,13 @@ async function refresh() {
   if (state.status === 'logged_in') return state
   if (state.status === 'error' && !page) return state
   if (!page || page.isClosed()) {
+    state.status = 'starting'
+    state.mode = 'loading'
+    return state
+  }
+  // While Telegram Web is still navigating, reading the login UI would race
+  // with the page load. Wait for the navigation to finish first.
+  if (!pageReady) {
     state.status = 'starting'
     state.mode = 'loading'
     return state
@@ -205,9 +223,22 @@ async function startBrowser() {
     locale: 'en-US',
   })
   page = context.pages()[0] || await context.newPage()
-  await page.goto(HOME_URL, { waitUntil: 'domcontentloaded', timeout: 60000 })
-  await sleep(3500)
-  await serial(refresh)
+  // Navigate in the background. Blocking here would stall the refresh queue and
+  // make /api/state?refresh=1 hang while the page loads.
+  page.goto(HOME_URL, { waitUntil: 'domcontentloaded', timeout: 60000 })
+    .then(() => page.locator('#auth-phone-number-form:visible, #auth-code-form:visible, #auth-password-form:visible, .qr-container:visible, #telegram-search-input:visible')
+      .first().waitFor({ state: 'visible', timeout: 18000 }).catch(() => {}))
+    .then(() => {
+      pageReady = true
+      void serial(refresh)
+    })
+    .catch(() => {
+      if (state.status === 'starting') {
+        state.status = 'error'
+        state.mode = 'error'
+        state.error = '网页启动失败，请检查网络和运行环境后重试'
+      }
+    })
 }
 
 async function ensureLoginPage() {
@@ -289,29 +320,41 @@ async function handleAction(data) {
   if (data.action === 'qr_refresh' && state.mode === 'qr') return actionQrRefresh()
   return { ...state, error:'登录步骤已变化，请检查当前页面' }
 }
+// Constant-time comparison of the instance token from a header or the page URL.
+function sameInstance(value) {
+  if (typeof value !== 'string') return false
+  const given = Buffer.from(value), expected = Buffer.from(INSTANCE)
+  return given.length === expected.length && timingSafeEqual(given, expected)
+}
 const handler = async (req,res) => {
   res.setHeader('Cache-Control','no-store')
   res.setHeader('Content-Security-Policy',"default-src 'none'; img-src data:; connect-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'")
   res.setHeader('X-Frame-Options','DENY')
+  res.setHeader('Referrer-Policy','no-referrer')
   res.setHeader('Content-Type','application/json; charset=utf-8')
   const send = (code,obj) => { res.statusCode = code; res.end(JSON.stringify(obj)) }
   try {
     if (req.headers.host !== `127.0.0.1:${PORT}` || (req.headers.origin && req.headers.origin !== LOCAL_URL)) return send(403,{error:'无效来源'})
-    if (req.method === 'POST' && req.url === '/api/shutdown') {
-      if (req.headers['x-tg-instance'] !== INSTANCE) return send(403,{error:'实例不匹配'})
+    const url = new URL(req.url, LOCAL_URL)
+    if (req.method === 'POST' && url.pathname === '/api/shutdown') {
+      if (!sameInstance(req.headers['x-tg-instance'])) return send(403,{error:'实例不匹配'})
       send(200,{ok:true}); return void stop()
     }
-    if (req.method === 'GET' && req.url === '/') {
+    // The page itself needs the token in the URL: it embeds it for later API calls.
+    if (req.method === 'GET' && url.pathname === '/') {
+      if (!sameInstance(url.searchParams.get('token'))) return send(403,{error:'无效来源'})
       lastActivity = Date.now()
       res.setHeader('Content-Type','text/html; charset=utf-8')
-      return res.end(loginPage())
+      return res.end(loginPage(INSTANCE))
     }
-    if (req.method === 'GET' && req.url === '/api/state') {
-      if (req.headers['x-tg-instance'] === INSTANCE) return send(200,state)
-      if (!submitting) await serial(refresh)
+    if (req.method === 'GET' && url.pathname === '/api/state') {
+      if (!sameInstance(req.headers['x-tg-instance'])) return send(403,{error:'实例不匹配'})
+      lastActivity = Date.now()
+      if (url.searchParams.get('refresh') === '1') await serial(refresh)
       return send(200,state)
     }
-    if (req.method === 'POST' && req.url === '/api/action') {
+    if (req.method === 'POST' && url.pathname === '/api/action') {
+      if (!sameInstance(req.headers['x-tg-instance'])) return send(403,{error:'实例不匹配'})
       if (!req.headers['content-type']?.startsWith('application/json')) return send(415,{error:'需要 JSON'})
       if (submitting) return send(409,{...state,error:'正在提交，请稍候'})
       let body = ''
@@ -328,7 +371,7 @@ const handler = async (req,res) => {
       finally { submitting = false }
     }
     send(404,{error:'找不到页面'})
-  } catch { send(500,{...state,error:'操作未完成，请检查页面状态后重试'}) }
+  } catch { send(500,{error:'操作未完成，请检查页面状态后重试'}) }
 }
 const server = https.createServer({key:fs.readFileSync(KEY_FILE),cert:fs.readFileSync(CERT_FILE)},handler)
 server.listen(PORT,'127.0.0.1',() => {

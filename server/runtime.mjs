@@ -1,11 +1,64 @@
 import fs from 'node:fs'
 import path from 'node:path'
+import { randomUUID } from 'node:crypto'
 import { createRequire } from 'node:module'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 
 export const BASE = process.env.DSH_TG_BASE || '/root/.config/ksu-adb-control'
 export const DEPS_DIR = process.env.DSH_TG_DEPS || path.join(BASE, 'tg-deps')
+const MIRRORS_FILE = path.join(BASE, 'tg-deps-mirrors.json')
+export const DEFAULT_DEPENDENCY_MIRRORS = Object.freeze({
+  npmRegistry: 'https://registry.npmmirror.com',
+  pipIndexUrl: 'https://pypi.tuna.tsinghua.edu.cn/simple',
+  playwrightHost: 'https://npmmirror.com/mirrors/playwright',
+})
+function cleanMirror(value) {
+  const text = typeof value === 'string' ? value.trim() : ''
+  if (!text) return ''
+  if (text.length > 300) throw Error('下载源地址过长')
+  let url
+  try { url = new URL(text) } catch { throw Error('下载源地址格式不正确') }
+  if (!['http:', 'https:'].includes(url.protocol)) throw Error('下载源地址必须是 http 或 https')
+  return text
+}
+export function readDepsMirrors() {
+  try {
+    const raw = JSON.parse(fs.readFileSync(MIRRORS_FILE, 'utf8')) || {}
+    const pick = value => { try { return cleanMirror(value) } catch { return '' } }
+    return {
+      npmRegistry: pick(raw.npmRegistry),
+      pipIndexUrl: pick(raw.pipIndexUrl),
+      playwrightHost: pick(raw.playwrightHost),
+    }
+  } catch {
+    return { npmRegistry: '', pipIndexUrl: '', playwrightHost: '' }
+  }
+}
+export function writeDepsMirrors(value) {
+  const clean = {
+    npmRegistry: cleanMirror(value?.npmRegistry),
+    pipIndexUrl: cleanMirror(value?.pipIndexUrl),
+    playwrightHost: cleanMirror(value?.playwrightHost),
+  }
+  fs.mkdirSync(BASE, { recursive: true, mode: 0o700 })
+  const tmp = `${MIRRORS_FILE}.${process.pid}.${randomUUID()}.tmp`
+  try {
+    fs.writeFileSync(tmp, JSON.stringify(clean, null, 2), { mode: 0o600 })
+    fs.renameSync(tmp, MIRRORS_FILE)
+  } finally {
+    try { fs.unlinkSync(tmp) } catch {}
+  }
+  return clean
+}
+export function effectiveDepsMirrors() {
+  const configured = readDepsMirrors()
+  return {
+    npmRegistry: configured.npmRegistry || DEFAULT_DEPENDENCY_MIRRORS.npmRegistry,
+    pipIndexUrl: configured.pipIndexUrl || DEFAULT_DEPENDENCY_MIRRORS.pipIndexUrl,
+    playwrightHost: configured.playwrightHost || DEFAULT_DEPENDENCY_MIRRORS.playwrightHost,
+  }
+}
 export function managedDir(kind) {
   if (!['web','api'].includes(kind)) throw Error('未知运行环境')
   return path.resolve(DEPS_DIR,`telegram-${kind}-v1`)
