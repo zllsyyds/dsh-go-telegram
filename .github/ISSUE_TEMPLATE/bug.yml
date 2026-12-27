@@ -1,0 +1,27 @@
+name: 问题反馈 / Bug report
+description: 报告可以复现的问题，安全问题请先读 SECURITY.md
+body:
+  - type: markdown
+    attributes:
+      value: 请勿粘贴手机号、验证码、二维码、API Hash、Bot Token、会话、聊天正文和备份文件。
+  - type: input
+    id: environment
+    attributes:
+      label: 版本与环境
+      description: 插件、DSH Go、系统和后端类型（Web / API / Bot）
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤
+      description: 从初始状态开始，说明操作顺序和复现频率。
+    validations:
+      required: true
+  - type: textarea
+    id: behavior
+    attributes:
+      label: 预期结果与实际表现
+      description: 可附脱敏后的截图或最小日志片段。
+    validations:
+      required: true

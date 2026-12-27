@@ -103,13 +103,13 @@ test('API backup includes SQLite companion files and restores the disabled state
     enabled: false, globalPause: true, accounts: { sqlite: { backend: 'api', logged_in: true } },
   }))
   const names = ['sqlite.session', 'sqlite.session-journal', 'sqlite.session-wal', 'sqlite.session-shm', 'sqlite.api.json']
-  for (const name of names) fs.writeFileSync(path.join(root, name), name)
+  for (const name of names) fs.writeFileSync(path.join(root, name), name.endsWith('.json') ? '{"api_id":12,"api_hash":"example"}' : name)
   const backup = await exportBackup('test-pass')
   assert.equal(backup.files, names.length)
   for (const name of names) fs.unlinkSync(path.join(root, name))
   fs.unlinkSync(mapping)
   await importBackup('test-pass', backup.path)
-  for (const name of names) assert.equal(fs.readFileSync(path.join(root, name), 'utf8'), name)
+  for (const name of names) assert.equal(fs.readFileSync(path.join(root, name), 'utf8'), name.endsWith('.json') ? '{"api_id":12,"api_hash":"example"}' : name)
   assert.equal(readPortMap().enabled, false)
   assert.equal(readPortMap().globalPause, true)
   // A merge must leave the local plugin state and current account alone.
@@ -126,7 +126,7 @@ test('failed restore leaves no half-imported accounts and preserves existing fil
   const mapping = path.join(base, 'tg-web-accounts.json')
   fs.mkdirSync(root, { recursive: true })
   fs.writeFileSync(mapping, JSON.stringify({accounts:{first:{backend:'bot'}, second:{backend:'bot'}}}))
-  for (const n of ['first', 'second']) fs.writeFileSync(path.join(root, n+'.json'), '{}')
+  for (const n of ['first', 'second']) fs.writeFileSync(path.join(root, n+'.json'), '{"token":"123:test"}')
   const backup = await exportBackup('test-pass')
   fs.unlinkSync(path.join(root, 'first.json'))
   fs.writeFileSync(path.join(root, 'second.json'), 'local')

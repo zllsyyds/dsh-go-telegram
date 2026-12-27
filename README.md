@@ -1,8 +1,12 @@
 # dsh-go-telegram
 
+[![CI](https://github.com/zllsyyds/dsh-go-telegram/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/zllsyyds/dsh-go-telegram/actions/workflows/ci.yml) [![npm](https://img.shields.io/npm/v/dsh-go-telegram)](https://www.npmjs.com/package/dsh-go-telegram) [![Downloads](https://img.shields.io/npm/dm/dsh-go-telegram)](https://www.npmjs.com/package/dsh-go-telegram) [![License](https://img.shields.io/github/license/zllsyyds/dsh-go-telegram)](https://github.com/zllsyyds/dsh-go-telegram/blob/main/LICENSE)
+
+[English](https://github.com/zllsyyds/dsh-go-telegram/blob/main/README.en.md) · [更新记录](https://github.com/zllsyyds/dsh-go-telegram/releases)
+
 这是一个 **DSH Go 原生插件**（`dshGo` 清单 + 原生面板/工具），不是 Cordis 模块或网页插件。
 
-同时支持 Telegram 网页版登录和 Telegram API 登录。
+支持 Telegram 网页账号、API 用户和机器人。每个账号单独保存登录资料、权限和发送限制。
 
 ## 功能
 
@@ -33,7 +37,17 @@
 
 ## 面板
 
-只有一个原生面板：
+<img src="https://raw.githubusercontent.com/zllsyyds/dsh-go-telegram/main/docs/panel-safety.png" width="310" alt="账号与发送策略"> <img src="https://raw.githubusercontent.com/zllsyyds/dsh-go-telegram/main/docs/panel-backup.png" width="310" alt="备份前检查">
+
+上图用插件实际输出的面板数据和示例账号渲染。图标、颜色和间距由 DSH Go 客户端决定。
+
+### 换机前先检查
+
+1. 在原设备打开「账号管理 → 数据与维护 → 检查备份资料」。缺少会话或凭据的账号会单独列出。检查只读取本机文件，无法判断 Telegram 是否已撤销授权。
+2. 补齐资料后重新导出。使用旧版共享配置 `telegram_api.json` 的 API 账号会把所需凭据随账号加密保存。只通过环境变量提供的凭据不会被复制。
+3. 在新设备导入后查看复查结果。重名账号保留本机设置，资料不全的条目会跳过。旧备份如果缺少凭据，需要在原设备重新导出或重新登录。确认新设备能用后再清理旧设备。
+
+### 账号和工具
 
 - **Telegram 多账号**：当前账号置顶，点其他账号切换。网页、API 和机器人可分别使用，新增账号不会替换已选账号。账号管理中可退出、移除本机账号或停用插件。
 - 登录启动较慢时，稍后点击「打开登录页」。同一时间只启动一个登录服务，完成约 30 秒或闲置约 10 分钟后自动关闭。
@@ -55,7 +69,7 @@
 - 操作记录支持按全部/失败/发送/管理筛选，并可查看更多记录。
 - 「健康检查」「未读汇总」按当前账号手动打开；未读汇总仅 API 和机器人支持，不后台轮询。
 - 机器人健康检查会读取 webhook 状态，显示是否开启、待处理更新数量和最近错误。
-- 账号管理底部可「导出账号备份」「导入账号备份」；备份使用密码加密，导出时需输入两次密码并显示强度提示，导入时跳过已存在的同名账号。
+- 「账号管理 → 数据与维护」可「导出账号备份」「导入账号备份」；备份使用密码加密，导出时需输入两次密码并显示强度提示，导入时跳过已存在的同名账号。
 - 「数据与维护」显示最近备份时间、大小和账号数；超过 7 天会提示重新导出。
 - 运行依赖 → 下载源设置：可为 npm、pip、Playwright 设置下载镜像，留空使用内置源。内置源为 npm `https://registry.npmmirror.com`、pip `https://pypi.tuna.tsinghua.edu.cn/simple`、Playwright `https://npmmirror.com/mirrors/playwright`。
 
@@ -81,11 +95,11 @@ dsh plugin --profile web add /path/to/dsh-go-telegram
 
 ### 从 Release 包安装
 
-从 [Releases](https://github.com/zllsyyds/dsh-go-telegram/releases) 下载 `dsh-go-telegram-<版本>.tgz` 和对应的 `.sha256` 文件，解压后安装：
+从 [Releases](https://github.com/zllsyyds/dsh-go-telegram/releases) 下载 `dsh-go-telegram-1.7.2.tgz` 和对应的 `.sha256` 文件，解压后安装：
 
 ```sh
-sha256sum -c dsh-go-telegram-<版本>.tgz.sha256
-tar -xzf dsh-go-telegram-<版本>.tgz
+sha256sum -c dsh-go-telegram-1.7.2.tgz.sha256
+tar -xzf dsh-go-telegram-1.7.2.tgz
 dsh plugin --profile web add ./package
 ```
 
@@ -170,7 +184,10 @@ API 和机器人发送本地文件时，源文件必须位于 `/sdcard/Download/
 npm ci --ignore-scripts --no-audit --no-fund
 node --test tests/*.test.mjs
 python3 -m unittest discover -s tests -v
+python3 scripts/verify_release.py
 ```
+
+发布前用 `python3 scripts/verify_release.py --source` 对照当前源码和打包内容。发布后 CI 会用 `--online` 核对 GitHub 附件、npm 包、完整性字段和仓库归档。
 
 测试使用临时目录和模拟数据。本机登录测试会短暂监听 `127.0.0.1`，无需 Telegram 账号、Bot Token 或实际发消息。打包测试只读取 `npm pack --dry-run` 的文件清单。
 
