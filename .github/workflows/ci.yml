@@ -35,7 +35,7 @@ jobs:
           node --test --test-reporter=tap tests/*.test.mjs | tee "$RUNNER_TEMP/node.tap"
           # Keep a floor, not a fixed total. New tests are picked up automatically.
           awk '/^# pass / {passed=$3} /^# (skipped|todo|cancelled) / {missed+=$3}
-               END {print passed " passed, " missed+0 " missed"; exit (passed+0 < 74 || missed != 0)}' "$RUNNER_TEMP/node.tap"
+               END {print passed " passed, " missed+0 " missed"; exit (passed+0 < 77 || missed != 0)}' "$RUNNER_TEMP/node.tap"
 
   python:
     name: Python / Login, API and Bot

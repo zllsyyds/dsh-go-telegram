@@ -549,6 +549,47 @@ test('forward and file sends are send-like for preview, hashing and pending chec
   assert(safety.rejectPending(filePending.id))
 })
 
+test('attachment preview keeps the filename and size through bot confirmation in a deep directory',async t=>{
+  const dir=path.join(base,'tg-uploads','a'.repeat(64),'b'.repeat(64))
+  fs.mkdirSync(dir,{recursive:true})
+  const file=path.join(dir,'会议记录📎.txt')
+  fs.writeFileSync(file,'hello')
+  save({enabled:true,activeAccount:'b',accounts:{
+    b:{backend:'bot',logged_in:true,policy:{confirmSend:true}},
+  }})
+  t.after(()=>save(demo))
+  const send={action:'send',account:'b',chat:'42',file,text:'附件说明'}
+  const pending=await tools.telegram_bot.execute(send)
+  assert.equal(pending.confirmation_required,true)
+  t.after(()=>safety.rejectPending(pending.confirmation_id))
+  const item=safety.readPending().find(p=>p.id===pending.confirmation_id)
+  assert.equal(item.args.file,file)
+  assert.equal(item.fileSha256,createHash('sha256').update('hello').digest('hex'))
+  assert.equal(item.preview,pending.summary.preview)
+  assert.match(item.preview,/会议记录📎\.txt · 5 字节；说明：附件说明$/)
+  const rows=panelRows(readPortMap(),installed,{},{},[item],[])
+  assert.ok(JSON.stringify(rows).includes(item.preview))
+})
+
+test('attachment preview preserves both ends of a long Unicode filename and the caption warning',()=>{
+  const file=path.join(base,'报告'+'📎A'.repeat(44)+'终稿.tar.gz')
+  fs.writeFileSync(file,'')
+  const preview=previewOf({action:'send',file,text:'🌍'.repeat(250)})
+  assert.match(preview,/^文件 报告.+….+终稿\.tar\.gz · 0 字节；说明：🌍+…（说明已截断）$/u)
+  assert.equal(Array.from(preview).length,160)
+  assert.ok(preview.isWellFormed())
+})
+
+test('attachment preview keeps short paths and reports missing files even under long paths',t=>{
+  const file=path.join('missing'.repeat(24),'资料\n.pdf')
+  const preview=previewOf({action:'send',file})
+  assert.match(preview,/资料 \.pdf · 文件不存在$/)
+  assert.ok(Array.from(preview).length<=100)
+  const short=path.join(path.parse(base).root,'demo.zip')
+  t.mock.method(fs,'statSync',()=>({size:1234567890}))
+  assert.equal(previewOf({file:short}),`文件 ${short} · 1234567890 字节`)
+})
+
 test('tools refuse accounts that are still logging in',async()=>{
   save({enabled:true,activeAccount:'a',accounts:{a:{backend:'web',logged_in:false,logging_in:true}}})
   await assert.rejects(tools.telegram_web.execute({action:'status'}),/正在登录/)
