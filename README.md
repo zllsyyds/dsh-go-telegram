@@ -79,6 +79,18 @@
 dsh plugin --profile web add /path/to/dsh-go-telegram
 ```
 
+### 从 Release 包安装
+
+从 [Releases](https://github.com/zllsyyds/dsh-go-telegram/releases) 下载 `dsh-go-telegram-<版本>.tgz` 和对应的 `.sha256` 文件，解压后安装：
+
+```sh
+sha256sum -c dsh-go-telegram-<版本>.tgz.sha256
+tar -xzf dsh-go-telegram-<版本>.tgz
+dsh plugin --profile web add ./package
+```
+
+发布包已经包含插件运行所需源码和许可证，不需要额外执行 `npm install`。
+
 ## 登录方式
 
 ### 网页版
