@@ -13,8 +13,8 @@ These previews render the plugin’s panel data with sample accounts. The host c
 Use a DSH Go host with Node.js 24+, Python 3 and OpenSSL. Download both files from the same release, then run these commands in an empty directory.
 
 ```sh
-sha256sum -c dsh-go-telegram-1.7.3.tgz.sha256
-tar -xzf dsh-go-telegram-1.7.3.tgz
+sha256sum -c dsh-go-telegram-1.7.4.tgz.sha256
+tar -xzf dsh-go-telegram-1.7.4.tgz
 dsh plugin --profile web add ./package
 ```
 

@@ -95,11 +95,11 @@ dsh plugin --profile web add /path/to/dsh-go-telegram
 
 ### 从 Release 包安装
 
-从 [Releases](https://github.com/zllsyyds/dsh-go-telegram/releases) 下载 `dsh-go-telegram-1.7.3.tgz` 和对应的 `.sha256` 文件，解压后安装：
+从 [Releases](https://github.com/zllsyyds/dsh-go-telegram/releases) 下载 `dsh-go-telegram-1.7.4.tgz` 和对应的 `.sha256` 文件，解压后安装：
 
 ```sh
-sha256sum -c dsh-go-telegram-1.7.3.tgz.sha256
-tar -xzf dsh-go-telegram-1.7.3.tgz
+sha256sum -c dsh-go-telegram-1.7.4.tgz.sha256
+tar -xzf dsh-go-telegram-1.7.4.tgz
 dsh plugin --profile web add ./package
 ```
 
