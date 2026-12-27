@@ -6,7 +6,7 @@
 | --- | --- | --- |
 | Playwright 1.66.1 | [Microsoft Playwright](https://github.com/microsoft/playwright)，由 npm 单独安装，用于控制网页会话 | [Apache-2.0](https://github.com/microsoft/playwright/blob/main/LICENSE) |
 | Chromium headless shell | [Chromium](https://chromium.googlesource.com/chromium/src/)，版本由 Playwright 安装器选择 | [BSD 风格主许可](https://chromium.googlesource.com/chromium/src/+/main/LICENSE)及所含第三方组件的独立条款 |
-| telethon>=1.36.0,<2 | [Telethon](https://pypi.org/project/Telethon/)，Telegram API 会话 | [MIT](https://github.com/LonamiWebs/Telethon/blob/v1/LICENSE) |
+| telethon>=1.46.0,<2 | [Telethon](https://pypi.org/project/Telethon/)，Telegram API 会话 | [MIT](https://github.com/LonamiWebs/Telethon/blob/v1/LICENSE) |
 | qrcode>=8.3.1 | [python-qrcode](https://pypi.org/project/qrcode/)，登录二维码 | [BSD-3-Clause](https://github.com/lincolnloop/python-qrcode/blob/main/LICENSE)，Lincoln Loop |
 
 Python 版本约束见 [requirements.txt](server/requirements.txt)。安装版本依环境而定，核对时以实际安装版本及间接依赖所附许可为准。自行分发浏览器或依赖时须单独核对其声明。
