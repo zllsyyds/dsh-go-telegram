@@ -11,6 +11,7 @@ from pathlib import Path
 import re
 import tarfile
 import time
+import urllib.error
 import urllib.request
 import zipfile
 
@@ -80,14 +81,22 @@ def verify_source(path, package):
 
 
 def fetch(url):
-    for attempt in range(5):
+    # A registry edge can cache a 404 for 300 seconds while npm processes a publish.
+    # Keep verifying the exact public URL. Never accept a different file or retry a mismatch.
+    delays = (10, 20, 40, 60, 60, 60, 60)
+    for attempt in range(len(delays) + 1):
         try:
             with urllib.request.urlopen(url, timeout=25) as response:
                 return response.read(16 * 1024 * 1024)
-        except OSError:
-            if attempt == 4:
+        except OSError as exc:
+            if isinstance(exc, urllib.error.HTTPError):
+                exc.close()
+                if exc.code not in (404, 408, 429) and not 500 <= exc.code < 600:
+                    raise
+            if attempt == len(delays):
                 raise
-            time.sleep(10)
+            print(f"Download pending for {url}, retrying in {delays[attempt]}s", flush=True)
+            time.sleep(delays[attempt])
 
 
 def verify_online(path, version):
