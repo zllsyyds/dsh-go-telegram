@@ -15,8 +15,8 @@ from pathlib import Path
 SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR))
 
-from telegram_api import CONFIG_DIR as BASE, safe_account_name  # noqa: E402
-from tg_files import FileNotAllowedError, UploadFileError, cleanup_snapshot, snapshot_file  # noqa: E402
+from telegram_api import CONFIG_DIR as BASE, safe_account_name, write_json  # noqa: E402
+from tg_files import account_map_lock, FileNotAllowedError, UploadFileError, cleanup_snapshot, snapshot_file  # noqa: E402
 
 BOT_DIR = BASE / "tg-bot-accounts"
 
@@ -95,8 +95,8 @@ def load_chat_cache():
         return {}
 
 
-def cached_chats(account):
-    items = load_chat_cache().get(account)
+def cached_chats(account, cache=None):
+    items = (load_chat_cache() if cache is None else cache).get(account)
     if not isinstance(items, list):
         return []
     result = []
@@ -127,19 +127,19 @@ def remember_chats(account, chats):
         })
     if not fresh:
         return
-    data = load_chat_cache()
-    merged = {}
-    for item in fresh + cached_chats(account):
-        merged.setdefault(str(item.get("id")), item)
-    data[account] = list(merged.values())[:50]
     try:
         BASE.mkdir(parents=True, exist_ok=True, mode=0o700)
-        path = chat_cache_file()
-        tmp = path.with_name(f"{path.name}.{os.getpid()}.{uuid.uuid4().hex}.tmp")
-        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-        os.chmod(tmp, 0o600)
-        os.replace(tmp, path)
+        # Different bots can run in parallel. Merge into the latest snapshot
+        # while holding the same lock that the panel uses to remove accounts.
+        with account_map_lock(BASE / "tg-web-accounts.json.lock"):
+            data = load_chat_cache()
+            merged = {}
+            for item in fresh + cached_chats(account, data):
+                merged.setdefault(str(item.get("id")), item)
+            data[account] = list(merged.values())[:50]
+            write_json(chat_cache_file(), data)
     except Exception:
+        # A cache failure must not turn a completed send into a retry.
         pass
 
 

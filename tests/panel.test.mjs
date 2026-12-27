@@ -92,6 +92,15 @@ test('installation and removal require an unexpired explicit confirmation',async
   try {Date.now=()=>now()+31000;assert.match((await act('confirm',confirm)).toast,/失效/)}finally{Date.now=now}
   assert.deepEqual(readPortMap(),demo)
 })
+// The map is updated before asynchronous profile cleanup finishes. Wait for
+// the panel to leave its busy state before exercising the next action.
+async function waitForRemoval(account) {
+  for (let i=0; i<100; i++) {
+    if (!readPortMap().accounts[account] && !JSON.stringify(view()).includes('正在移除本机账号')) return
+    await delay(20)
+  }
+  assert.fail('panel did not finish account removal')
+}
 test('removal is scoped to selected backend, retaining other files',async()=>{
   save(demo)
   const profile=path.join(base,'tg-web-accounts/a')
@@ -101,10 +110,27 @@ test('removal is scoped to selected backend, retaining other files',async()=>{
   await act('logout',{account:'a'})
   const confirm=view().at(-1).items.at(-1).action.args
   await act('confirm',confirm)
-  for(let i=0;i<30 && readPortMap().accounts.a;i++)await delay(20)
+  await waitForRemoval('a')
   assert.equal(readPortMap().activeAccount,'b')
   assert(!fs.existsSync(profile));assert(fs.existsSync(other))
 })
+test('removing a bot clears only its recent chats before its name can be reused', async () => {
+  save({...demo, activeAccount:'b'})
+  const cache=path.join(base,'tg-bot-chats.json')
+  fs.writeFileSync(cache, JSON.stringify({b:[{id:42}], other:[{id:75}]}))
+  const token=path.join(base,'tg-bot-accounts/b.json')
+  fs.mkdirSync(path.dirname(token), {recursive:true})
+  fs.writeFileSync(token, '{}')
+  await act('logout',{account:'b'})
+  const confirm=view().at(-1).items.at(-1).action.args
+  await act('confirm',confirm)
+  await waitForRemoval('b')
+  assert(!readPortMap().accounts.b)
+  assert(!fs.existsSync(token))
+  assert.deepEqual(JSON.parse(fs.readFileSync(cache,'utf8')), {other:[{id:75}]})
+  save(demo)
+})
+
 test('multi-state views fit native panel budget with usable partial installs',async()=>{
   const many={accounts:Object.fromEntries(Array.from({length:55},(_,i)=>['模拟'+i,{profile_name:'很长的名字'.repeat(10),backend:'api'}])),activeAccount:'模拟52'}
   const variants=[
@@ -447,7 +473,7 @@ test('pending entries deduplicate, cap unapproved items, expire on read and veri
   const duplicate=mk('same')
   assert.equal(duplicate.id,first.id)
   const second=mk('other')
-  const third=mk('third')
+  mk('third')
   assert.throws(()=>mk('fourth'),/待确认发送过多/)
   assert(safety.approvePending(first.id))
   const fourth=mk('fourth')

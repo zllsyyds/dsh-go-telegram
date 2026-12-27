@@ -132,7 +132,7 @@ test('installer cancels when the parent IPC disconnects while running',async t=>
     assert.deepEqual(fs.readdirSync(deps),['install-status.json'])
 })
 test('dependency installer applies configured download mirrors',async t=>{
-  const {base,deps,env}=fixture(t)
+  const {base,env}=fixture(t)
   const log=path.join(base,'mirror-log.txt')
   fs.writeFileSync(path.join(base,'tg-deps-mirrors.json'),JSON.stringify({
     npmRegistry:'https://registry.npmmirror.com',

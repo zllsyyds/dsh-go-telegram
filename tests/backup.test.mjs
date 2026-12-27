@@ -94,3 +94,45 @@ test('encrypted backup exports and restores accounts, profiles, sessions and tok
   fs.writeFileSync(path.join(base, 'tg-web-accounts.json'), JSON.stringify({ enabled: true, accounts: {} }))
   await assert.rejects(importBackup('secret-pass', exported.path), /已存在/)
 })
+
+test('API backup includes SQLite companion files and restores the disabled state on a new install', async () => {
+  const root = path.join(base, 'tg-api-accounts')
+  const mapping = path.join(base, 'tg-web-accounts.json')
+  fs.mkdirSync(root, { recursive: true })
+  fs.writeFileSync(mapping, JSON.stringify({
+    enabled: false, globalPause: true, accounts: { sqlite: { backend: 'api', logged_in: true } },
+  }))
+  const names = ['sqlite.session', 'sqlite.session-journal', 'sqlite.session-wal', 'sqlite.session-shm', 'sqlite.api.json']
+  for (const name of names) fs.writeFileSync(path.join(root, name), name)
+  const backup = await exportBackup('test-pass')
+  assert.equal(backup.files, names.length)
+  for (const name of names) fs.unlinkSync(path.join(root, name))
+  fs.unlinkSync(mapping)
+  await importBackup('test-pass', backup.path)
+  for (const name of names) assert.equal(fs.readFileSync(path.join(root, name), 'utf8'), name)
+  assert.equal(readPortMap().enabled, false)
+  assert.equal(readPortMap().globalPause, true)
+  // A merge must leave the local plugin state and current account alone.
+  for (const name of names) fs.unlinkSync(path.join(root, name))
+  fs.writeFileSync(mapping, JSON.stringify({enabled:true, globalPause:false, accounts:{other:{}}, activeAccount:'other'}))
+  await importBackup('test-pass', backup.path)
+  assert.equal(readPortMap().enabled, true)
+  assert.equal(readPortMap().globalPause, false)
+  assert.equal(readPortMap().activeAccount, 'other')
+})
+
+test('failed restore leaves no half-imported accounts and preserves existing files', async () => {
+  const root = path.join(base, 'tg-bot-accounts')
+  const mapping = path.join(base, 'tg-web-accounts.json')
+  fs.mkdirSync(root, { recursive: true })
+  fs.writeFileSync(mapping, JSON.stringify({accounts:{first:{backend:'bot'}, second:{backend:'bot'}}}))
+  for (const n of ['first', 'second']) fs.writeFileSync(path.join(root, n+'.json'), '{}')
+  const backup = await exportBackup('test-pass')
+  fs.unlinkSync(path.join(root, 'first.json'))
+  fs.writeFileSync(path.join(root, 'second.json'), 'local')
+  fs.writeFileSync(mapping, JSON.stringify({accounts:{}}))
+  await assert.rejects(importBackup('test-pass',backup.path), /已存在/)
+  assert.deepEqual(readPortMap().accounts, {})
+  assert(!fs.existsSync(path.join(root,'first.json')))
+  assert.equal(fs.readFileSync(path.join(root,'second.json'),'utf8'),'local')
+})

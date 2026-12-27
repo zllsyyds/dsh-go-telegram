@@ -32,6 +32,14 @@ tg-web-browser/
 telegram_api.json
 tg-exports/
 telegram-backup-*.json
+telegram-detailed-log-*.jsonl
+.tg-import-*/
+.telegram_api.json.*
+.tg-*.json.*
+tg-bot-chats.json.removing-*
+.tls-*/
+tg-web-accounts.json.lock/
+tg-account-*.lock/
 .npmrc
 .env
 .env.local

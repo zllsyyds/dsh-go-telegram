@@ -21,6 +21,7 @@ from pathlib import Path
 from telegram_api import (CONFIG_DIR as BASE, SESSION_DIR, api_file, make_client,
                           safe_account_name, session_files, write_json)
 from telegram_bot import BOT_DIR, api as bot_api, token_file
+from tg_files import AccountMapBusy, account_map_lock
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 ACCOUNT = os.environ.get("TG_API_ACCOUNT", "api-login")
@@ -32,104 +33,19 @@ KEY = BASE / "tg-web-key.pem"
 MAP_FILE = BASE / "tg-web-accounts.json"
 MAP_LOCK = BASE / "tg-web-accounts.json.lock"
 LOCK_TIMEOUT = 2.0
-LOCK_STALE_AFTER = 1.0
 
 
 class LoginError(Exception):
     """Only fixed, safe UI messages may be passed to this exception."""
 
 
-def _pid_alive(pid):
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except (PermissionError, OSError):
-        return True
-    return True
-
-
-def _lock_pid():
-    try:
-        return int((MAP_LOCK / "pid").read_text(encoding="ascii").strip())
-    except (OSError, ValueError):
-        return 0
-
-
-def stale_lock():
-    try:
-        if time.time() - MAP_LOCK.stat().st_mtime <= LOCK_STALE_AFTER:
-            return False
-    except OSError:
-        return False
-    pid = _lock_pid()
-    return pid <= 0 or not _pid_alive(pid)
-
-
-def reclaim_stale_lock():
-    try:
-        stat = MAP_LOCK.stat()
-        if time.time() - stat.st_mtime <= LOCK_STALE_AFTER:
-            return False
-        pid = _lock_pid()
-        if pid > 0 and _pid_alive(pid):
-            return False
-        # Re-check before removal: another process may have replaced the lock.
-        again = MAP_LOCK.stat()
-        if again.st_mtime_ns != stat.st_mtime_ns or _lock_pid() != pid:
-            return False
-        (MAP_LOCK / "pid").unlink(missing_ok=True)
-        MAP_LOCK.rmdir()
-        return True
-    except FileNotFoundError:
-        return True
-    except OSError:
-        return False
-
-
 @contextmanager
 def map_lock():
-    deadline = time.monotonic() + LOCK_TIMEOUT
-    while True:
-        try:
-            MAP_LOCK.mkdir(mode=0o700)
-        except FileExistsError:
-            if stale_lock() and reclaim_stale_lock():
-                continue
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise LoginError("账号列表正在更新，请稍后重试")
-            time.sleep(min(0.05, remaining))
-            continue
-        pid_file = MAP_LOCK / "pid"
-        try:
-            fd = os.open(pid_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-            with os.fdopen(fd, "w", encoding="ascii") as stream:
-                stream.write(str(os.getpid()))
-                stream.flush()
-                os.fsync(stream.fileno())
-        except Exception:
-            try:
-                pid_file.unlink(missing_ok=True)
-            except OSError:
-                pass
-            try:
-                MAP_LOCK.rmdir()
-            except OSError:
-                pass
-            raise
-        break
     try:
-        yield
-    finally:
-        try:
-            (MAP_LOCK / "pid").unlink(missing_ok=True)
-        except OSError:
-            pass
-        try:
-            MAP_LOCK.rmdir()
-        except OSError:
-            pass
+        with account_map_lock(MAP_LOCK, LOCK_TIMEOUT):
+            yield
+    except AccountMapBusy:
+        raise LoginError("账号列表正在更新，请稍后重试") from None
 
 
 def pending_map():

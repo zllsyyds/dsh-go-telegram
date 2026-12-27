@@ -723,6 +723,18 @@ class BotFeatureTests(unittest.TestCase):
         self.assertTrue(cache.is_file())
         self.assertEqual(cache.stat().st_mode & 0o777, 0o600)
 
+    def test_parallel_bot_cache_updates_preserve_both_accounts(self):
+        from concurrent.futures import ThreadPoolExecutor
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            tasks = [pool.submit(bot.remember_chats, name, {"id": i})
+                     for i, name in enumerate(("first", "second"), 1)]
+            for task in tasks:
+                task.result()
+        self.assertEqual(bot.cached_chats("first")[0]["id"], 1)
+        self.assertEqual(bot.cached_chats("second")[0]["id"], 2)
+        self.assertFalse((self.root / "tg-web-accounts.json.lock").exists())
+
     def test_remember_chat_adds_a_known_chat_to_cache(self):
         self.urlopen.return_value = FakeResponse({"ok": True, "result": {
             "id": -100123, "title": "手动群组", "type": "supergroup",

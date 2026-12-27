@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Validate and snapshot Telegram upload files without following final symlinks."""
+"""Shared account locking and private upload snapshots for Telegram helpers."""
 
 import hashlib
 import hmac
@@ -7,9 +7,102 @@ import os
 import shutil
 import stat
 import tempfile
+import time
+from contextlib import contextmanager
 from pathlib import Path
 
 CONFIG_DIR = Path(os.environ.get("DSH_TG_BASE") or "/root/.config/ksu-adb-control")
+
+
+LOCK_STALE_AFTER = 1.0
+
+
+class AccountMapBusy(Exception):
+    pass
+
+
+def _pid_alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except (OSError, OverflowError):
+        return True
+    return True
+
+
+def _lock_pid(lock):
+    try:
+        return int((lock / "pid").read_text(encoding="ascii").strip())
+    except (OSError, ValueError):
+        return 0
+
+
+def _reclaim_stale_lock(lock):
+    try:
+        stat = lock.stat()
+        if time.time() - stat.st_mtime <= LOCK_STALE_AFTER:
+            return False
+        pid = _lock_pid(lock)
+        if pid > 0 and _pid_alive(pid):
+            return False
+        # Re-check before removal: another process may have replaced the lock.
+        again = lock.stat()
+        if not os.path.samestat(stat, again) or again.st_mtime_ns != stat.st_mtime_ns or _lock_pid(lock) != pid:
+            return False
+        (lock / "pid").unlink(missing_ok=True)
+        lock.rmdir()
+        return True
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+
+
+@contextmanager
+def account_map_lock(lock, timeout=2.0):
+    """Use the same lock as Node.js account changes, including bot removal."""
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            lock.mkdir(mode=0o700)
+        except FileExistsError:
+            if _reclaim_stale_lock(lock):
+                continue
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise AccountMapBusy from None
+            time.sleep(min(0.05, remaining))
+            continue
+        pid_file = lock / "pid"
+        try:
+            fd = os.open(pid_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, "w", encoding="ascii") as stream:
+                stream.write(str(os.getpid()))
+                stream.flush()
+                os.fsync(stream.fileno())
+        except Exception:
+            try:
+                pid_file.unlink(missing_ok=True)
+            except OSError:
+                pass
+            try:
+                lock.rmdir()
+            except OSError:
+                pass
+            raise
+        break
+    try:
+        yield
+    finally:
+        try:
+            (lock / "pid").unlink(missing_ok=True)
+        except OSError:
+            pass
+        try:
+            lock.rmdir()
+        except OSError:
+            pass
 
 
 class UploadFileError(Exception):

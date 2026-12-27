@@ -9,7 +9,10 @@ const cwd = fileURLToPath(new URL('../', import.meta.url));
 const paths = [
   'telegram_api.json', 'local/telegram_api.json', 'tg-exports/chat.json',
   'server/tg-exports/history.txt', 'telegram-backup-20260101.json',
-  'tg-api-accounts/user.session', 'tg-bot-accounts/bot.json', '.npmrc', '.env'
+  'tg-api-accounts/user.session', 'tg-bot-accounts/bot.json', '.npmrc', '.env',
+  'telegram-detailed-log-20261227.jsonl', '.tg-import-123/0', '.telegram_api.json.123',
+  'tg-web-accounts.json.lock/pid', 'tg-account-123.lock/pid', '.tg-bot-chats.json.xyz',
+  'tg-bot-chats.json.removing-test', '.tls-456/key'
 ];
 
 test('private files are excluded from source control', {skip: !existsSync(cwd + '.git')}, () => {
@@ -24,6 +27,6 @@ test('package metadata and npm archive contain no local account data', () => {
   const [archive] = JSON.parse(execFileSync('npm', ['pack','--dry-run','--ignore-scripts','--json'],
     {cwd, encoding:'utf8'}));
   for (const file of archive.files) {
-    assert.doesNotMatch(file.path, /(^|\/)(telegram_api\.json|tg-exports|telegram-backup-.*\.json|tg-.*-accounts|\.npmrc|\.env|.*\.session.*|.*\.api\.json)(\/|$)/);
+    assert.doesNotMatch(file.path, /(^|\/)(telegram_api\.json|tg-exports|telegram-detailed-log-.*\.jsonl|telegram-backup-.*\.json|tg-.*-accounts|\.npmrc|\.env|.*\.session.*|.*\.api\.json)(\/|$)/);
   }
 });

@@ -160,9 +160,21 @@ API 和机器人发送本地文件时，源文件必须位于 `/sdcard/Download/
 - 详细日志导出：面板「导出详细日志」按钮，文件写入 `/sdcard/Download/DSH-Go/telegram-detailed-log-<时间>.jsonl`
 - 依赖下载源：`tg-deps-mirrors.json`（只保存自定义覆盖；留空项自动使用上述内置源）
 
-## 开发与打包隐私
+## 开发与测试
 
-请把账号数据和导出目录放在仓库外。旧版 `telegram_api.json`、`tg-exports/` 和本地备份已列入 Git 忽略规则。提交前可运行 `node --test tests/privacy.test.mjs` 检查忽略规则和 npm 打包清单。发布者和维护者邮箱由 npm 账号管理，发布前请确认该地址可以公开。
+每次推送、提交或更新 PR 都会触发 [GitHub Actions](https://github.com/zllsyyds/dsh-go-telegram/actions/workflows/ci.yml)。也可以在 Actions 页面手动运行。两组测试分别检查面板、依赖安装、账号备份、发送限制和打包隐私，以及 Python 登录服务、API 和机器人。跳过用例或用例数低于基线会让检查失败。
+
+在 Linux 上使用 Node.js 24、Python 3.12、Git 和 OpenSSL，在克隆的仓库根目录运行以下命令。
+
+```sh
+npm ci --ignore-scripts --no-audit --no-fund
+node --test tests/*.test.mjs
+python3 -m unittest discover -s tests -v
+```
+
+测试使用临时目录和模拟数据。本机登录测试会短暂监听 `127.0.0.1`，无需 Telegram 账号、Bot Token 或实际发消息。打包测试只读取 `npm pack --dry-run` 的文件清单。
+
+请把账号数据和导出目录放在仓库外。旧版 `telegram_api.json`、`tg-exports/`、本地备份和详细日志已列入 Git 忽略规则。发布者和维护者邮箱由 npm 账号管理，发布前请确认该地址可以公开。
 
 ## 说明
 
