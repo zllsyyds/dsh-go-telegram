@@ -2,11 +2,17 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Exercise release download timing without accessing a registry."""
 import io
+import importlib.util
+from pathlib import Path
 import unittest
 from unittest.mock import patch
 from urllib.error import HTTPError
 
-from scripts import verify_release as release
+# Actions executes its Python step from a temporary directory outside this repository.
+source = Path(__file__).resolve().parents[1] / "scripts" / "verify_release.py"
+spec = importlib.util.spec_from_file_location("verify_release", source)
+release = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(release)
 
 
 class ReleaseDownload(unittest.TestCase):
