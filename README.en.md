@@ -13,23 +13,23 @@ These previews render the plugin’s panel data with sample accounts. The host c
 Use a DSH Go host with Node.js 24+, Python 3 and OpenSSL. Download both files from the same release, then run these commands in an empty directory.
 
 ```sh
-sha256sum -c dsh-go-telegram-1.7.4.tgz.sha256
-tar -xzf dsh-go-telegram-1.7.4.tgz
+sha256sum -c dsh-go-telegram-1.7.5.tgz.sha256
+tar -xzf dsh-go-telegram-1.7.5.tgz
 dsh plugin --profile web add ./package
 ```
 
-Open **Telegram 多账号** and install any missing dependencies from **运行依赖**. The installer asks before downloading. Web uses Playwright and Chromium. New and repaired user API environments require Python 3.10+ with venv and pip to install Telethon and qrcode. Working installations can be reused. Bots use the Python standard library. The login page runs on a local HTTPS server with a self-signed certificate.
+Open **Telegram 多账号** and install any missing dependencies from **运行依赖**. When ready, **运行依赖** moves to **管理设置 → 备份与维护**. The installer asks before downloading. Web uses Playwright and Chromium. New and repaired user API environments require Python 3.10+ with venv and pip to install Telethon and qrcode. Working installations can be reused. Bots use the Python standard library. The login page runs on a local HTTPS server with a self-signed certificate.
 
 ## Accounts and permissions
 
-- Choose **网页登录** to sign in by QR code or phone. Use **API / 机器人** for your own API ID and hash or a BotFather token.
-- Select **账号管理 → 发送与安全** to set read-only mode, confirmations, quiet hours or limits per account. Review requests in the panel before approving them. Pending requests expire after three minutes.
+- Tap the current account to switch. Once an account exists, open **添加账号** to sign in again. Choose **网页登录** to sign in by QR code or phone. Use **API / 机器人** for your own API ID and hash or a BotFather token.
+- Select **管理设置 → 权限与安全** to set read-only mode, confirmations, quiet hours or limits per account. Review requests in the panel before approving them. Pending requests expire after three minutes.
 - **紧急暂停所有账号** stops sending and management across accounts and clears pending requests. Check an uncertain delivery in Telegram before trying again.
-- Use **会话工具** for health checks and the activity log. Web, API and bots expose different actions. Web needs an explicit, verifiable chat target for reading and sending.
+- Use **会话管理** for health checks and the activity log. Web, API and bots expose different actions. Web needs an explicit, verifiable chat target for reading and sending.
 
 ## Moving to another device
 
-1. On the old device, open **账号管理 → 数据与维护 → 检查备份资料**. Resolve incomplete accounts before exporting. Local checks cannot tell whether Telegram has revoked a session.
+1. On the old device, open **管理设置 → 备份与维护 → 检查备份资料**. Resolve incomplete accounts before exporting. Local checks cannot tell whether Telegram has revoked a session.
 2. Choose **导出账号备份**, enter a strong password twice and keep it separate from the encrypted file. The default export location is `/sdcard/Download/DSH-Go`. The password cannot be recovered.
 3. Use **导入账号备份** on the new device. Existing accounts with the same name are preserved. Incomplete entries are reported separately. Confirm that the expected accounts work before erasing the old device.
 

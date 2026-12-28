@@ -136,8 +136,8 @@ test('removing a bot clears only its recent chats before its name can be reused'
 test('multi-state views fit native panel budget with usable partial installs',async()=>{
   const many={accounts:Object.fromEntries(Array.from({length:55},(_,i)=>['模拟'+i,{profile_name:'很长的名字'.repeat(10),backend:'api'}])),activeAccount:'模拟52'}
   const variants=[
-    [{accounts:{}},installed,{},{}],[many,installed,{page:1,manage:true},{}],
-    [demo,{running:true,status:{progress:57}}, {},{}],[demo,{bot:true,status:{state:'error'}},{},{}],
+    [{accounts:{}},installed,{},{}],[many,installed,{page:1,accounts:true,manage:true},{}],
+    [demo,{running:true,status:{progress:57}}, {},{}],[demo,{bot:true,status:{state:'error'}},{adding:true},{}],
     [demo,installed,{confirm:{kind:'install',id:'a',until:Date.now()+30000}},{}],
     [{...demo,enabled:false},installed,{},{}],[demo,installed,{dependencies:true},{}],[demo,installed,{},{active:true,ready:true,instance:'a'}]
   ]
@@ -207,7 +207,7 @@ test('native download and retry controls, live percentage and completed detail',
   const rows=(deps,ui={})=>panelRows(demo,deps,ui,{})
   assert.match(JSON.stringify(rows({status:{}})),/下载依赖/)
   assert.match(JSON.stringify(rows({status:{state:'error'}})),/重试下载/)
-  assert.match(JSON.stringify(rows(installed)),/运行依赖/)
+  assert.doesNotMatch(JSON.stringify(rows(installed)),/运行依赖/)
   const bar=rows(installed,{dependencies:true}).find(x=>x.type==='progress')
   assert.equal(bar.value,100)
   save(demo)
@@ -1005,7 +1005,7 @@ test('management groups show only the selected section',()=>{
   assert.doesNotMatch(rows('tools'),/导出账号备份/)
   assert.match(rows('data'),/导出账号备份/)
   assert.doesNotMatch(rows('data'),/发送频率/)
-  assert.match(rows(null),/账号与频道/)
+  assert.match(rows(null),/账号管理/)
   assert.doesNotMatch(rows(null),/发送频率/)
 })
 
@@ -1077,7 +1077,7 @@ test('account search filters the account list',async()=>{
   }}
   const small=panelRows({...map,accounts:{a:map.accounts.a,b:map.accounts.b,c:map.accounts.c}},installed,{}, {},[],[])
   assert(!JSON.stringify(small).includes('搜索账号'))
-  const rows=panelRows(map,installed,{accountQuery:'foo'},{},[],[])
+  const rows=panelRows(map,installed,{accounts:true,accountQuery:'foo'},{},[],[])
   const accountList=rows.find(row=>row.type==='list')
   assert.equal(accountList.items.length,1)
   assert.match(accountList.items[0].title,/其他/)
@@ -1116,4 +1116,136 @@ test('backup panel pages through local problems and warns before export',async()
   assert.match((await act('exportBackup')).description,/6 个账号资料不全/)
   assert.equal(issues().items[0].title,'missing0')
   save(demo)
+})
+
+test('compact home keeps switching, login options and dependency repair reachable',()=>{
+  const rows=(ui={},map=demo,deps=installed)=>panelRows(map,deps,ui,{})
+  const home=rows()
+  assert.equal(home[0].items.length,1)
+  assert.equal(home[0].items[0].action,'accounts')
+  assert.doesNotMatch(JSON.stringify(home),/运行依赖|网页登录|API \/ 机器人/)
+  assert.match(JSON.stringify(home),/紧急暂停所有账号/)
+  assert.match(JSON.stringify(rows({accounts:true})),/"id":"switch"/)
+  assert.match(JSON.stringify(rows({adding:true})),/网页登录.*API \/ 机器人/)
+  assert.match(JSON.stringify(rows({},{accounts:{}})),/网页登录/)
+  assert.match(JSON.stringify(rows({manage:true,manageSection:'data'})),/运行依赖/)
+  assert.match(JSON.stringify(rows({},demo,{...installed,status:{state:'error'}})),/重试下载/)
+  assert.match(JSON.stringify(rows({},demo,{...installed,warning:'异常'})),/检查运行依赖/)
+  assert.match(JSON.stringify(rows({dependencies:true})),/重新检查/)
+})
+
+test('picker search understands @ and hides unavailable prompts',()=>{
+  const map={...demo,accounts:{...demo.accounts,c:{username:'friend'},d:{}}}
+  const rows=panelRows(map,installed,{accounts:true,accountQuery:'@Frie'},{})
+  assert.match(JSON.stringify(rows),/当前账号/)
+  assert.equal(rows.find(r=>r.type==='list').items[0].action.args.account,'c')
+  const old=panelRows(map,installed,{accounts:true,prompt:false,accountQuery:'no-match'},{})
+  assert.equal(old.find(r=>r.type==='list').items.length,4)
+  assert.doesNotMatch(JSON.stringify(old),/搜索账号/)
+})
+
+test('native picker collapses and clears the search on switch',async()=>{
+  save({...demo,accounts:{...demo.accounts,c:{},d:{}}})
+  const target={sessionId:'picker'}
+  const tap=(id,value)=>panel.actions[id](target,{value})
+  let rows
+  const stop=panel.data(target,data=>{rows=[...data.header,...data.controls]})
+  try {
+    await tap('accounts')
+    const prompt=await tap('searchAccounts')
+    await tap(prompt.action,{values:{[prompt.fields[0].name]:'b'}})
+    await tap('switch',{account:'b'})
+    assert.doesNotMatch(JSON.stringify(rows),/筛选：|清除搜索/)
+    assert.equal(rows[0].items.length,1)
+    await tap('accounts')
+    assert.equal(rows.find(r=>r.type==='list').items.length,4)
+  } finally {stop();save(demo)}
+})
+
+test('list switches are idempotent and old controls cannot change the newly selected account',async()=>{
+  save(demo)
+  try {
+    const rows=panelRows(demo,installed,{manage:true,manageSection:'safety'},{})
+    const controls=rows.find(r=>r.type==='list' && r.items.length===4)
+    for(const {action} of controls.items){
+      await act(action.id,action.args)
+      await act(action.id,action.args)
+    }
+    assert.deepEqual(readPortMap().accounts.a.policy,{readOnly:true,confirmManage:true,noManage:true,confirmSend:true})
+    const updated=panelRows(readPortMap(),installed,{manage:true,manageSection:'safety'},{})
+    assert.match(JSON.stringify(updated),/✓ 只读/)
+    await act('switch',{account:'b'})
+    for(const {action} of controls.items) assert.match((await act(action.id,action.args)).toast,/账号已变化/)
+    assert.equal(readPortMap().accounts.b.policy,undefined)
+  } finally {save(demo)}
+})
+
+test('replaying the emergency pause button cannot resume sending',async()=>{
+  save(demo)
+  try {
+    await act('toggleGlobalPause',{paused:true})
+    await act('toggleGlobalPause',{paused:true})
+    assert.equal(readPortMap().globalPause,true)
+    await act('toggleGlobalPause',{paused:false})
+    assert.equal(readPortMap().globalPause,false)
+  } finally {save(demo)}
+})
+
+test('requests stay above the picker, paged and disambiguated even for identical names',()=>{
+  const requests=Array.from({length:90},(_,i)=>({id:String(i),action:'forward',account:'b',chat:'from',args:{to:'@target'},preview:'转发'+i}))
+  const full=panelRows(demo,installed,{accounts:true},{},requests)
+  assert.match(full[0].text,/待确认.*示例（b）.*@target/)
+  assert.equal(full.flatMap(row=>row.items||[]).filter(b=>b.action?.id==='approveConfirm').length,3)
+  assert.ok(Buffer.byteLength(JSON.stringify(full))<32768)
+  const last=panelRows(demo,installed,{requestStart:99},{},requests)
+  assert.equal(last[1].text,'转发87')
+  assert.match(JSON.stringify(last),/上一组/)
+})
+
+test('approval in progress has no second approve or misleading reject action',async()=>{
+  const {registerPanel}=await import('../lib/panel.mjs')
+  save(demo)
+  let instance,frame,finish,count=0
+  const work=new Promise(resolve=>{finish=resolve})
+  registerPanel({dshGo:{panel:(_,p)=>{instance=p}}},null,null,async()=>{count++;return work})
+  const item=safety.createPending({account:'a',backend:'web',action:'send',args:{text:'offline'},summary:{chat:'42',preview:'offline'}})
+  const tap=id=>instance.actions[id](scope,{value:{id:item.id}})
+  const stop=instance.data(scope,data=>{frame=JSON.stringify(data)})
+  try {
+    const first=tap('approveConfirm')
+    assert.match(frame,/正在执行/)
+    assert.doesNotMatch(frame,/approveConfirm|rejectConfirm/)
+    assert.equal(safety.approvePending(item.id),false)
+    assert.match((await tap('approveConfirm')).toast,/已批准/)
+    assert.match((await tap('rejectConfirm')).toast,/无法撤销/)
+    finish({ok:true})
+    await first
+    assert.equal(count,1)
+  } finally {finish({ok:true});stop();safety.rejectPending(item.id)}
+})
+
+test('QR hint matches the panel refresh cadence',()=>{
+  const rows=panelRows(demo,installed,{qr:{instance:'q',src:'data:image/png;base64,AA=='}},{active:true,account:'a',instance:'q',ready:true})
+  assert.match(JSON.stringify(rows),/15 秒刷新/)
+})
+
+test('unknown and failed deliveries never produce a successful receipt, even after the fast timeout',async()=>{
+  const {registerPanel}=await import('../lib/panel.mjs')
+  save(demo)
+  for(const slow of [false,true]){
+    let instance,frame
+    registerPanel({dshGo:{panel:(_,p)=>{instance=p}}},null,null,async()=>{
+      if(slow) await delay(870)
+      return {ok:false,outcome:slow?'unknown':'failed'}
+    })
+    const item=safety.createPending({account:'a',backend:'web',action:'send',args:{text:'receipt'},summary:{chat:'42'}})
+    const stop=instance.data(scope,data=>{frame=JSON.stringify(data)})
+    try {
+      const reply=await instance.actions.approveConfirm(scope,{value:{id:item.id}})
+      assert.doesNotMatch(reply.toast,/已发送|已批准并发送/)
+      if(slow) for(let i=0;i<50 && !frame.includes('结果未确认');i++) await delay(20)
+      assert.match(frame,slow?/结果未确认.*勿重复操作/:/执行失败/)
+      assert.doesNotMatch(frame,/已批准并发送/)
+    } finally {stop();safety.rejectPending(item.id)}
+  }
 })
